@@ -28,6 +28,7 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
   final KeshKartRealtimeService _realtime = KeshKartRealtimeService();
   StreamSubscription<Map<String, dynamic>>? _realtimeSub;
   List<Map<String, dynamic>> _queueDocs = [];
+  int _activeWalkIns = 0;
   bool _isQueueLoading = true;
 
   @override
@@ -320,10 +321,15 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
               })
               .map((e) => e as Map<String, dynamic>)
               .toList();
+      final walkInStatus = await BedrockClient.instance.keshKartWalkInStatus(
+        widget.shopId,
+      );
 
       if (mounted) {
         setState(() {
           _queueDocs = filtered;
+          _activeWalkIns =
+              (walkInStatus?['active_walk_ins'] as num?)?.toInt() ?? 0;
           _isQueueLoading = false;
         });
       }
@@ -422,12 +428,12 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
     });
 
     int myIndex = -1;
-    String nowServing = "No one currently in progress";
+    var serviceInProgress = false;
 
     for (int i = 0; i < sortedDocs.length; i++) {
       final doc = sortedDocs[i];
       if (doc['status'] == 'in_progress') {
-        nowServing = doc['customerName'] ?? 'Customer';
+        serviceInProgress = true;
       }
 
       final docId = doc['id'] ?? doc['_id'];
@@ -446,7 +452,11 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
     }
 
     final myPosition = myIndex + 1;
-    final waitTime = myIndex * 15;
+    final peopleAhead = myIndex;
+    final appointmentMinutesAhead = sortedDocs
+        .take(myIndex)
+        .fold<int>(0, (total, doc) => total + _plannedMinutes(doc));
+    final estimatedMinutes = appointmentMinutesAhead;
 
     return Padding(
       padding: const EdgeInsets.all(24.0),
@@ -493,7 +503,9 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
                   ),
                   const SizedBox(height: 24),
                   Text(
-                    'Now Serving: $nowServing',
+                    serviceInProgress
+                        ? 'A service is currently in progress'
+                        : 'Your barber is preparing the queue',
                     style: const TextStyle(fontSize: 18, color: Colors.white),
                   ),
                   const Divider(height: 40, color: Colors.white24),
@@ -524,7 +536,7 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
                       Column(
                         children: [
                           const Text(
-                            'Est. Wait',
+                            'Est. wait',
                             style: TextStyle(
                               fontSize: 14,
                               color: Colors.white70,
@@ -532,7 +544,30 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            '~$waitTime m',
+                            estimatedMinutes == 0
+                                ? 'Now'
+                                : '~$estimatedMinutes min',
+                            style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Container(width: 1, height: 60, color: Colors.white24),
+                      Column(
+                        children: [
+                          const Text(
+                            'Queue ahead',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: Colors.white70,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            '$peopleAhead',
                             style: const TextStyle(
                               fontSize: 32,
                               fontWeight: FontWeight.bold,
@@ -546,6 +581,14 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
                 ],
               ),
             ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _activeWalkIns > 0
+                ? 'Queue order updates live. There are also $_activeWalkIns walk-in${_activeWalkIns == 1 ? '' : 's'} at this shop; actual service pace can change your wait.'
+                : 'Queue order updates live. Your estimate is based on planned services ahead and can change as your barber works.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Color(0xFF54647A), height: 1.35),
           ),
 
           if (_locationUnverified) ...[
@@ -590,6 +633,18 @@ class _CheckInStatusScreenState extends State<CheckInStatusScreen> {
         ],
       ),
     );
+  }
+
+  int _plannedMinutes(Map<String, dynamic> doc) {
+    final start = _millisFromValue(doc['slotStart']);
+    final end = _millisFromValue(doc['slotEnd']);
+    if (start > 0 && end > start) {
+      return ((end - start) / Duration.millisecondsPerMinute).ceil().clamp(
+        5,
+        240,
+      );
+    }
+    return 30;
   }
 
   Widget _buildErrorView() {

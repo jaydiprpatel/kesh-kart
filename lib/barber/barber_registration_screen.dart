@@ -148,7 +148,7 @@ class _BarberRegistrationScreenState extends State<BarberRegistrationScreen> {
         'termsVersion': '2026-09-24',
         'termsAcceptedAt': DateTime.now().toUtc().toIso8601String(),
         'privacyAcknowledged': true,
-        'hasPassword': true,
+        'hasPassword': false,
         'createdAt': DateTime.now().toUtc().toIso8601String(),
         'shopName': shopName,
         'shopAddress': address,
@@ -196,7 +196,12 @@ class _BarberRegistrationScreenState extends State<BarberRegistrationScreen> {
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
-        MaterialPageRoute(builder: (_) => const BarberHome()),
+        // A new shop is deliberately not made discoverable until its owner
+        // submits a live storefront photo. Surface that action immediately
+        // instead of making the barber find it later in Profile.
+        MaterialPageRoute(
+          builder: (_) => const BarberHome(promptForShopVerification: true),
+        ),
         (_) => false,
       );
     } catch (error) {

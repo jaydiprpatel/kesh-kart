@@ -18,7 +18,7 @@ class KeshCard extends StatelessWidget {
     this.margin,
     this.backgroundColor,
     this.border,
-    this.borderRadius = 20.0,
+    this.borderRadius = 16.0,
     this.onTap,
   });
 
@@ -112,7 +112,7 @@ class KeshBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: backgroundColor,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(10),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -185,7 +185,7 @@ class KeshButton extends StatelessWidget {
           elevation: isOutlined ? 0 : 2,
           shadowColor: bg.withValues(alpha: 0.3),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(12),
             side: border,
           ),
         ),
@@ -395,6 +395,44 @@ class KeshEmptyState extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Small entrance motion for customer surfaces. It respects the operating
+/// system's reduced-motion preference and uses no continuously running work.
+class KeshEntrance extends StatelessWidget {
+  const KeshEntrance({
+    super.key,
+    required this.child,
+    this.delay = Duration.zero,
+    this.offsetY = 12,
+  });
+
+  final Widget child;
+  final Duration delay;
+  final double offsetY;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    return TweenAnimationBuilder<double>(
+      duration:
+          reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 280) + delay,
+      curve: Curves.easeOutCubic,
+      tween: Tween(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
+      child: child,
+      builder:
+          (context, value, child) => Opacity(
+            opacity: value,
+            child: Transform.translate(
+              offset: Offset(0, (1 - value) * offsetY),
+              child: child,
+            ),
+          ),
     );
   }
 }

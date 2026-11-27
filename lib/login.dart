@@ -1,15 +1,9 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:kesh_kart/access/web_portal.dart';
-import 'package:kesh_kart/access/role_landing.dart';
 import 'package:kesh_kart/bedrock_client.dart';
-import 'package:kesh_kart/choose.dart';
 import 'package:kesh_kart/otp_screen.dart';
-import 'package:kesh_kart/services/notification_service.dart';
 import 'package:kesh_kart/services/truecaller_login_service.dart';
 import 'package:kesh_kart/commons.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class LogInScreen extends StatefulWidget {
   const LogInScreen({super.key});
@@ -20,14 +14,7 @@ class LogInScreen extends StatefulWidget {
 
 class _LogInScreenState extends State<LogInScreen> {
   final TextEditingController phoneNumberController = TextEditingController();
-  final TextEditingController _reviewerPhoneController =
-      TextEditingController();
-  final TextEditingController _reviewerPasswordController =
-      TextEditingController();
-
   bool isLoading = false;
-  bool _isReviewerLoginLoading = false;
-  bool _obscureReviewerPassword = true;
   final TruecallerLoginService _truecallerLoginService =
       TruecallerLoginService();
 
@@ -35,8 +22,6 @@ class _LogInScreenState extends State<LogInScreen> {
   void dispose() {
     _truecallerLoginService.dispose();
     phoneNumberController.dispose();
-    _reviewerPhoneController.dispose();
-    _reviewerPasswordController.dispose();
     super.dispose();
   }
 
@@ -104,120 +89,6 @@ class _LogInScreenState extends State<LogInScreen> {
       setState(() => isLoading = false);
       _showMessage("Error: ${e.toString()}");
     }
-  }
-
-  Future<void> _finishAuthenticatedLogin(Map<String, dynamic> response) async {
-    final userId = response['user_id']?.toString() ?? '';
-    final userType = (response['user_type']?.toString() ?? '').toLowerCase();
-    final phone = response['phone']?.toString() ?? '';
-    if (userId.isEmpty) {
-      _showMessage('Sign in could not be completed. Please try again.');
-      return;
-    }
-
-    final users = await BedrockClient().queryCollection(
-      'users',
-      params: {'uid': userId},
-    );
-    if (!mounted) return;
-    if (users.isEmpty) {
-      _goToSignupChoice(userId, phone);
-      return;
-    }
-
-    final userDataWrapper = users.first;
-    final userData = Map<String, dynamic>.from(userDataWrapper['data'] ?? {});
-    final profileCompleted = userData['profileCompleted'] == true;
-    if (!profileCompleted) {
-      _goToSignupChoice(userId, phone);
-      return;
-    }
-
-    await _storeProfile(userId, userType, userData);
-    if (userType == 'barber' && !kIsWeb) {
-      await NotificationService.requestPermissionAndSyncToken();
-    }
-    if (!mounted) return;
-    if (userType == 'barber') {
-      Navigator.pushReplacement(context, slideUpRoute(RoleLanding.barber()));
-    } else if (userType == 'customer') {
-      Navigator.pushReplacement(context, slideUpRoute(RoleLanding.customer()));
-    } else {
-      _goToSignupChoice(userId, phone);
-    }
-  }
-
-  Future<void> _handleReviewerLogin() async {
-    if (_isReviewerLoginLoading || isLoading) return;
-
-    final suppliedDigits = _reviewerPhoneController.text.replaceAll(
-      RegExp(r'[^0-9]'),
-      '',
-    );
-    final phone =
-        suppliedDigits.length == 12 && suppliedDigits.startsWith('91')
-            ? suppliedDigits.substring(2)
-            : suppliedDigits;
-    final password = _reviewerPasswordController.text.trim();
-    if (phone.isEmpty || password.isEmpty) {
-      _showMessage('Enter the reviewer mobile number and password.');
-      return;
-    }
-    if (phone.length != 10) {
-      _showMessage('Enter the 10-digit reviewer mobile number.');
-      return;
-    }
-
-    setState(() => _isReviewerLoginLoading = true);
-    try {
-      final response = await BedrockClient().loginAsRazorpayReviewer(
-        phone: phone,
-        password: password,
-      );
-      if (!mounted) return;
-      if (response == null || response['success'] != true) {
-        _showMessage('Reviewer sign-in could not be completed.');
-        return;
-      }
-      await _finishAuthenticatedLogin(response);
-    } finally {
-      if (mounted) setState(() => _isReviewerLoginLoading = false);
-    }
-  }
-
-  void _goToSignupChoice(String userId, String phone) {
-    Navigator.pushReplacement(
-      context,
-      slideUpRoute(Choose(phoneNumber: phone, userId: userId)),
-    );
-  }
-
-  Future<void> _storeProfile(
-    String userId,
-    String userType,
-    Map<String, dynamic> userData,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('userId', userId);
-    await prefs.setString('role', userType);
-    await prefs.setBool('isLoggedIn', true);
-    await prefs.setString('name', userData['name'] ?? '');
-    await prefs.setString('barberName', userData['name'] ?? '');
-    await prefs.setString('phone', userData['phone'] ?? '');
-    await prefs.setString('email', userData['email'] ?? '');
-    await prefs.setString('shopName', userData['shopName'] ?? '');
-
-    if (userData['location'] != null) {
-      final location = userData['location'];
-      await prefs.setDouble('lat', location['lat'] ?? 0.0);
-      await prefs.setDouble('lng', location['lng'] ?? 0.0);
-    }
-
-    await prefs.setBool('isActive', userData['isActive'] ?? false);
-    await prefs.setStringList(
-      'shopPhotos',
-      List<String>.from(userData['shopPhotos'] ?? []),
-    );
   }
 
   @override
@@ -402,29 +273,6 @@ class _LogInScreenState extends State<LogInScreen> {
                             // Proportional spacer above bottom wave
                             const Spacer(flex: 2),
 
-                            // The dedicated reviewer account is only accepted
-                            // server-side for one configured phone number. It
-                            // must be reachable in the Android barber build as
-                            // well as the barber web portal for Play review.
-                            if (!kIsWeb || KeshKartWebPortal.isBarber)
-                              Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: InkWell(
-                                    onTap:
-                                        () => _showReviewerLoginDialog(context),
-                                    child: const Text(
-                                      'Reviewer sign in',
-                                      style: TextStyle(
-                                        color: Color(0xFFE8BD70),
-                                        fontSize: 12,
-                                        decoration: TextDecoration.underline,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-
                             // Space reserved for the bottom wave text
                             const SizedBox(height: 70),
                           ],
@@ -438,18 +286,6 @@ class _LogInScreenState extends State<LogInScreen> {
           },
         ),
       ),
-    );
-  }
-
-  void _showReviewerLoginDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder:
-          (ctx) => Dialog(
-            backgroundColor: Colors.transparent,
-            insetPadding: const EdgeInsets.symmetric(horizontal: 20),
-            child: _buildReviewerLoginPanel(),
-          ),
     );
   }
 
@@ -630,108 +466,6 @@ class _LogInScreenState extends State<LogInScreen> {
                     ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildReviewerLoginPanel() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF15181E),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: const Color(0xFFE8BD70).withValues(alpha: 0.4),
-        ),
-      ),
-      child: Column(
-        children: [
-          const Text(
-            'Razorpay verification access',
-            style: TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Use the dedicated test mobile number and password supplied for review.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _reviewerPhoneController,
-            keyboardType: TextInputType.phone,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            maxLength: 12,
-            style: const TextStyle(color: Colors.white),
-            decoration: const InputDecoration(
-              labelText: 'Test mobile number',
-              labelStyle: TextStyle(color: Colors.white70),
-              border: OutlineInputBorder(),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.white24),
-              ),
-              counterText: '',
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _reviewerPasswordController,
-            obscureText: _obscureReviewerPassword,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              labelText: 'Password',
-              labelStyle: const TextStyle(color: Colors.white70),
-              border: const OutlineInputBorder(),
-              enabledBorder: const OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.white24),
-              ),
-              suffixIcon: IconButton(
-                onPressed:
-                    () => setState(
-                      () =>
-                          _obscureReviewerPassword = !_obscureReviewerPassword,
-                    ),
-                icon: Icon(
-                  _obscureReviewerPassword
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
-                  color: Colors.white70,
-                ),
-              ),
-            ),
-            onSubmitted: (_) => _handleReviewerLogin(),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFE8BD70),
-                foregroundColor: const Color(0xFF0D0F13),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              onPressed: _isReviewerLoginLoading ? null : _handleReviewerLogin,
-              child:
-                  _isReviewerLoginLoading
-                      ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Color(0xFF0D0F13),
-                          ),
-                        ),
-                      )
-                      : const Text(
-                        'Open reviewer account',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-            ),
-          ),
-        ],
       ),
     );
   }

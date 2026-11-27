@@ -4,7 +4,7 @@ description: "Kesh Kart"
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: "none" # Remove this line if you wish to publish to pub.dev
 
-version: 1.0.0+1
+version: 1.0.7+8
 
 environment:
   sdk: ^3.7.0
@@ -34,6 +34,7 @@ dependencies:
   pin_code_fields: ^8.0.1
   sms_autofill: ^2.4.1
   shared_preferences: ^2.5.3
+  flutter_secure_storage: ^9.2.4
   http: ^1.3.0
   web_socket_channel: ^3.0.2
   geolocator: ^13.0.4
@@ -54,6 +55,8 @@ dependencies:
   # Official Razorpay wrapper for Android/iOS Standard Checkout. The key ID and
   # server-created order are supplied at checkout time; no secret is bundled.
   razorpay_flutter: 1.4.0
+  bedrock_client_sdk:
+    path: ../sdk/dart
 
 
 flutter_launcher_icons:
@@ -120,9 +123,15 @@ flutter:
   fonts:
     - family: Popins
       fonts:
-        # - asset: assets/fonts/Poppins-SemiBold.ttf
         - asset: assets/fonts/Poppins-Regular.ttf
+          weight: 400
+          style: normal
+        - asset: assets/fonts/Poppins-SemiBold.ttf
           weight: 600
+          style: normal
+    - family: Playfair
+      fonts:
+        - asset: assets/fonts/PlayfairDisplay-VariableFont_wght.ttf
           style: normal
 
   #

@@ -34,6 +34,9 @@ val releaseSigningConfigured =
 val releaseBuildRequested = gradle.startParameter.taskNames.any {
     it.contains("release", ignoreCase = true)
 }
+// Kept as a named value because Flutter's Gradle migration rewrites a direct
+// numeric minSdk assignment to flutter.minSdkVersion (currently API 24).
+val keshKartPlayMinSdk = 24
 
 android {
     namespace = "com.keshkart.barber"
@@ -52,7 +55,7 @@ android {
 
     defaultConfig {
         applicationId = "com.keshkart.barber"
-        minSdk = flutter.minSdkVersion
+        minSdk = keshKartPlayMinSdk
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName

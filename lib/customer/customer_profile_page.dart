@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:kesh_kart/bedrock_client.dart';
 import 'package:kesh_kart/customer/customer_bookings_page.dart';
@@ -5,6 +7,7 @@ import 'package:kesh_kart/customer/legal_document_page.dart';
 import 'package:kesh_kart/customer/customer_smart_stylist_page.dart';
 import 'package:kesh_kart/customer/qr_scanner_screen.dart';
 import 'package:kesh_kart/login.dart';
+import 'package:kesh_kart/theme/keshkart_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class CustomerProfilePage extends StatefulWidget {
@@ -60,9 +63,9 @@ class _CustomerProfilePageState extends State<CustomerProfilePage> {
     final initials = _initials(name);
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8F9FA),
+      backgroundColor: KeshColors.warmIvory,
       appBar: AppBar(
-        backgroundColor: const Color(0xFFF8F9FA),
+        backgroundColor: KeshColors.warmIvory,
         foregroundColor: const Color(0xFF091426),
         elevation: 0,
         title: const Text(
@@ -136,11 +139,8 @@ class _CustomerProfilePageState extends State<CustomerProfilePage> {
                     _ActionTile(
                       icon: Icons.favorite_border,
                       title: 'Favourite barbers',
-                      subtitle: 'Saved shops and preferred stylists',
-                      onTap:
-                          () => _showMessage(
-                            'Favourite barbers saved to your profile.',
-                          ),
+                      subtitle: 'Your saved shops on this device',
+                      onTap: _showFavouriteBarbersSheet,
                     ),
                     _ActionTile(
                       icon: Icons.help_outline,
@@ -599,6 +599,75 @@ class _CustomerProfilePageState extends State<CustomerProfilePage> {
     );
   }
 
+  Future<void> _showFavouriteBarbersSheet() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList('favourite_barbers') ?? const <String>[];
+    final barbers = <Map<String, String>>[];
+    for (final encoded in saved) {
+      try {
+        final decoded = jsonDecode(encoded);
+        if (decoded is Map) {
+          final name = _text(decoded['name']);
+          if (name.isNotEmpty) {
+            barbers.add(<String, String>{
+              'name': name,
+              'area': _text(decoded['area'], fallback: 'Saved barber'),
+            });
+          }
+        }
+      } catch (_) {
+        // Ignore an old malformed local entry and continue showing valid ones.
+      }
+    }
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder:
+          (_) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Favourite barbers',
+                    style: TextStyle(
+                      color: Color(0xFF091426),
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Saved from Discover on this device.',
+                    style: TextStyle(color: Color(0xFF667085)),
+                  ),
+                  const SizedBox(height: 16),
+                  if (barbers.isEmpty)
+                    const _FavouriteEmptyState()
+                  else
+                    ...barbers.map(
+                      (barber) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _FavouriteBarberTile(
+                          name: barber['name']!,
+                          area: barber['area']!,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
+  }
+
   void _push(Widget page) {
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
   }
@@ -636,6 +705,82 @@ class _CustomerProfilePageState extends State<CustomerProfilePage> {
     final text = value?.toString().trim() ?? '';
     return text.isEmpty ? fallback : text;
   }
+}
+
+class _FavouriteEmptyState extends StatelessWidget {
+  const _FavouriteEmptyState();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF8F3EC),
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: const Column(
+      children: [
+        Icon(Icons.favorite_border, color: Color(0xFFE2613B), size: 34),
+        SizedBox(height: 10),
+        Text(
+          'No favourites yet',
+          style: TextStyle(
+            color: Color(0xFF091426),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        SizedBox(height: 4),
+        Text(
+          'Tap the heart on a barber in Discover to save them here.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xFF667085), height: 1.35),
+        ),
+      ],
+    ),
+  );
+}
+
+class _FavouriteBarberTile extends StatelessWidget {
+  const _FavouriteBarberTile({required this.name, required this.area});
+
+  final String name;
+  final String area;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      border: Border.all(color: const Color(0xFFE7E1D8)),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Row(
+      children: [
+        const CircleAvatar(
+          backgroundColor: Color(0xFFFFEEE7),
+          child: Icon(Icons.content_cut, color: Color(0xFFE2613B)),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFF091426),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(area, style: const TextStyle(color: Color(0xFF667085))),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _ProfileHeader extends StatelessWidget {

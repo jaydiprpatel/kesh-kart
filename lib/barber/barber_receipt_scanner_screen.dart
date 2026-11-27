@@ -41,22 +41,42 @@ class _BarberReceiptScannerScreenState
         barrierDismissible: false,
         builder:
             (context) => AlertDialog(
+              backgroundColor: const Color(0xFF0C192E),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+                side: const BorderSide(color: Color(0xFFCAA052)),
+              ),
               icon: const Icon(
                 Icons.check_circle_rounded,
-                color: Color(0xFF00A86B),
+                color: Color(0xFFE5A93C),
+                size: 36,
               ),
               title: Text(
                 alreadyCheckedIn ? 'Already checked in' : 'Customer checked in',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontFamily: 'serif',
+                  fontWeight: FontWeight.w800,
+                  fontSize: 20,
+                ),
               ),
               content: Text(
                 alreadyCheckedIn
                     ? 'This booking is already in your queue.'
                     : 'The customer has been marked as arrived.',
+                style: const TextStyle(color: Color(0xFF8C9BB0)),
               ),
               actions: [
-                FilledButton(
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFE5A93C),
+                    foregroundColor: const Color(0xFF071426),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Done'),
+                  child: const Text('Done', style: TextStyle(fontWeight: FontWeight.w800)),
                 ),
               ],
             ),
@@ -71,10 +91,12 @@ class _BarberReceiptScannerScreenState
     );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
+        backgroundColor: const Color(0xFF0C192E),
         content: Text(
           message == null || message.isEmpty
               ? 'Could not contact the check-in service. Please try again.'
               : message,
+          style: const TextStyle(color: Colors.white),
         ),
       ),
     );
@@ -85,11 +107,19 @@ class _BarberReceiptScannerScreenState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFF071426),
       appBar: AppBar(
-        title: const Text('Scan customer receipt'),
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
+        title: const Text(
+          'Scan customer receipt',
+          style: TextStyle(
+            color: Colors.white,
+            fontFamily: 'serif',
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        backgroundColor: const Color(0xFF071426),
+        foregroundColor: const Color(0xFFCAA052),
+        elevation: 0,
       ),
       body: Stack(
         children: [
@@ -99,8 +129,15 @@ class _BarberReceiptScannerScreenState
               width: 252,
               height: 252,
               decoration: BoxDecoration(
-                border: Border.all(color: Colors.white, width: 2),
-                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFFCAA052), width: 2.5),
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFFE5A93C).withValues(alpha: 0.2),
+                    blurRadius: 20,
+                    spreadRadius: 2,
+                  ),
+                ],
               ),
             ),
           ),

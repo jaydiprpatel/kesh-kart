@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:kesh_kart/layout/keshkart_desktop_frame.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:kesh_kart/barber/barber_subscription_screen.dart';
 import 'package:kesh_kart/barber/service.dart';
 import 'package:kesh_kart/commons.dart';
 import 'package:kesh_kart/login.dart';
@@ -12,7 +13,12 @@ import 'package:kesh_kart/theme/keshkart_theme.dart';
 
 class BarberProfileScreen extends StatefulWidget {
   final String barberId;
-  const BarberProfileScreen({super.key, required this.barberId});
+  final bool promptForShopVerification;
+  const BarberProfileScreen({
+    super.key,
+    required this.barberId,
+    this.promptForShopVerification = false,
+  });
 
   @override
   State<BarberProfileScreen> createState() => _BarberProfileScreenState();
@@ -33,6 +39,13 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
   bool isLoading = true;
   bool imageLoading = false;
   bool isSubmittingVerification = false;
+  bool whatsappAddonActive = false;
+  String? instagramHandle;
+  List<String> amenities = [];
+  bool festivalModeEnabled = false;
+  DateTime? festivalStartDate;
+  DateTime? festivalEndDate;
+  String festivalPolicy = 'require_approval';
 
   @override
   void initState() {
@@ -69,8 +82,44 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
         verificationStatus =
             data['verificationStatus']?.toString() ?? 'unverified';
         verificationNote = data['shopVerificationNote']?.toString();
+        instagramHandle =
+            data['instagram']?.toString() ??
+            data['instagramHandle']?.toString();
+        amenities = List<String>.from(data['amenities'] ?? []);
+        final fest =
+            data['festivalMode'] is Map
+                ? data['festivalMode'] as Map
+                : <String, dynamic>{};
+        festivalModeEnabled = fest['enabled'] == true;
+        festivalStartDate = DateTime.tryParse(
+          fest['startDate']?.toString() ?? '',
+        );
+        festivalEndDate = DateTime.tryParse(fest['endDate']?.toString() ?? '');
+        festivalPolicy = fest['policy']?.toString() ?? 'require_approval';
+        whatsappAddonActive =
+            data['whatsapp_addon_active'] == true ||
+            data['whatsappUpdatesEnabled'] == true ||
+            (data['subscriptionStatus'] == 'active' &&
+                (data['plan']?.toString() ?? '').contains('whatsapp'));
         isLoading = false;
       });
+
+      if (widget.promptForShopVerification &&
+          verificationStatus != 'approved' &&
+          verificationStatus != 'pending') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: Color(0xFF091426),
+              content: Text(
+                'Please capture a live shop-front photo to complete verification.',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          );
+        });
+      }
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('barber_profile', doc['data'].toString());
@@ -508,6 +557,8 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
                       ),
                       const SizedBox(height: 16),
                       _buildVerificationCard(),
+                      const SizedBox(height: 16),
+                      _buildWhatsAppAddonCard(),
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -833,6 +884,121 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWhatsAppAddonCard() {
+    final bool active = whatsappAddonActive;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: active ? const Color(0xFFF2F9F4) : const Color(0xFFFAFBF9),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: active ? const Color(0xFF25D366) : const Color(0xFFD6E3D8),
+          width: active ? 1.5 : 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF25D366).withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.chat_bubble_rounded,
+                  color: Color(0xFF198754),
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      active ? 'WhatsApp Alerts Active' : 'WhatsApp Client Alerts',
+                      style: const TextStyle(
+                        color: Color(0xFF091426),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      active ? 'Add-on Enabled' : '₹99 / month add-on',
+                      style: TextStyle(
+                        color: active ? const Color(0xFF198754) : const Color(0xFF54647A),
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (active)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF198754).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Text(
+                    'ACTIVE',
+                    style: TextStyle(
+                      color: Color(0xFF0F5132),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            active
+                ? 'Your clients automatically receive WhatsApp booking confirmations, 10-minute turn reminders, and live rescheduling updates.'
+                : 'Send automated booking confirmations and queue turn alerts directly to your clients on WhatsApp. Reduces no-shows by 60%.',
+            style: const TextStyle(color: Color(0xFF54647A), fontSize: 13, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: active ? const Color(0xFF198754) : const Color(0xFF091426),
+                side: BorderSide(
+                  color: active ? const Color(0xFF198754) : const Color(0xFF091426),
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  slideUpRoute(const BarberSubscriptionScreen()),
+                ).then((_) => _loadProfile());
+              },
+              icon: Icon(active ? Icons.settings : Icons.arrow_forward_rounded, size: 16),
+              label: Text(active ? 'Manage Subscription' : 'Activate for ₹99/month'),
+            ),
+          ),
         ],
       ),
     );

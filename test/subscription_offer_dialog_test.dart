@@ -60,13 +60,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Total due: ₹0.00'), findsOneWidget);
+    expect(find.text('₹0'), findsOneWidget);
     expect(find.text('Activate free access'), findsOneWidget);
-    expect(
-      find.text('Access for 7 days. No automatic renewal.'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Read terms & conditions'));
+    expect(find.text('7 days of KeshKart Pro access'), findsOneWidget);
+    await tester.ensureVisible(find.text('Read full terms'));
+    await tester.tap(find.text('Read full terms'));
     await tester.pumpAndSettle();
     expect(find.text('Test subscription terms'), findsOneWidget);
   });

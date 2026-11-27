@@ -10,6 +10,7 @@ import 'customer_bookings_page.dart';
 import 'service_selection_screen.dart';
 import 'discovery_view.dart';
 import '../services/realtime_service.dart';
+import '../services/notification_service.dart';
 
 class CustomerHome extends StatefulWidget {
   const CustomerHome({super.key});
@@ -18,6 +19,9 @@ class CustomerHome extends StatefulWidget {
 }
 
 class _CustomerHomeState extends State<CustomerHome> {
+  static const _locationPromptSeenKey = 'customer_location_prompt_seen';
+  static const _notificationPromptSeenKey = 'customer_notification_prompt_seen';
+
   final KeshKartRealtimeService _realtime = KeshKartRealtimeService();
   StreamSubscription<Map<String, dynamic>>? _realtimeSub;
   final Set<String> _subscribedBarberIds = <String>{};
@@ -26,6 +30,10 @@ class _CustomerHomeState extends State<CustomerHome> {
   String _name = '', _location = 'Use my location';
   double? _lat, _lng;
   List<Map<String, dynamic>> _barbers = [], _appointments = [];
+  var _locationPromptVisible = false;
+  var _notificationPromptVisible = false;
+  var _locationAccessGranted = false;
+  var _locationBlocked = false;
   @override
   void initState() {
     super.initState();
@@ -115,15 +123,38 @@ class _CustomerHomeState extends State<CustomerHome> {
       _lat = prefs.getDouble('lat');
       _lng = prefs.getDouble('lng');
       _location = prefs.getString('locationLabel') ?? 'Use my location';
+      _locationAccessGranted = await _hasUsableLocationPermission();
+      if (!_locationAccessGranted) {
+        final permission = await Geolocator.checkPermission();
+        _locationBlocked =
+            permission == LocationPermission.deniedForever ||
+            (permission == LocationPermission.denied &&
+                prefs.getBool(_locationPromptSeenKey) == true);
+        _lat = null;
+        _lng = null;
+        _location = 'Use my location';
+      } else {
+        _locationBlocked = false;
+      }
       if (_userId == null || _userId!.isEmpty) {
         throw StateError('Please sign in again.');
       }
+      if (_locationAccessGranted && _cityFromLabel(_location).isEmpty) {
+        // Migrate the generic label saved by earlier releases. The profile
+        // already owns the city, so customers do not need to allow location
+        // again just to see it here.
+        final savedCity = await _savedCity();
+        if (!mounted) return;
+        if (savedCity.isNotEmpty) {
+          _location = savedCity;
+          await prefs.setString('locationLabel', savedCity);
+        }
+      }
       final results = await Future.wait([
-        BedrockClient().queryCollection(
-          'users',
-          params: {'userType': 'barber'},
-          throwOnError: true,
-        ),
+        if (_locationAccessGranted)
+          BedrockClient().discoverKeshKartBarbers(throwOnError: true)
+        else
+          Future.value(<dynamic>[]),
         BedrockClient().queryCollection(
           'appointments',
           params: {'customerId': _userId!},
@@ -161,10 +192,12 @@ class _CustomerHomeState extends State<CustomerHome> {
         _appointments = results[1].map(_unwrap).toList();
         _loading = false;
       });
+      _maybePromptForLocation();
       await Future.wait(barbers.map(_resolveDisplayShopPhoto));
       if (!mounted) return;
       setState(() => _barbers = List<Map<String, dynamic>>.from(barbers));
       _subscribeToBarbers();
+      unawaited(_maybePromptForNotifications());
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -174,6 +207,198 @@ class _CustomerHomeState extends State<CustomerHome> {
         });
       }
     }
+  }
+
+  Future<bool> _hasUsableLocationPermission() async {
+    if (!await Geolocator.isLocationServiceEnabled()) return false;
+    final permission = await Geolocator.checkPermission();
+    return permission == LocationPermission.always ||
+        permission == LocationPermission.whileInUse;
+  }
+
+  /// The browser can only show its permission dialog after a customer action.
+  /// This one-time explainer makes that action explicit while keeping "Not now"
+  /// a valid choice; the location pill remains available to retry later.
+  Future<void> _maybePromptForLocation() async {
+    final prefs = await SharedPreferences.getInstance();
+    final alreadyHasLocation =
+        _locationAccessGranted &&
+        prefs.getDouble('lat') != null &&
+        prefs.getDouble('lng') != null;
+    if (alreadyHasLocation ||
+        prefs.getBool(_locationPromptSeenKey) == true ||
+        _locationPromptVisible ||
+        !mounted) {
+      return;
+    }
+
+    _locationPromptVisible = true;
+    try {
+      final reduceMotion =
+          MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+      final useLocation = await showGeneralDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        barrierLabel: 'Location permission',
+        barrierColor: Colors.black.withValues(alpha: 0.48),
+        transitionDuration:
+            reduceMotion ? Duration.zero : const Duration(milliseconds: 280),
+        pageBuilder:
+            (context, _, __) => Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: _LocationPermissionPopup(
+                  onAllow: () async {
+                    // This call must begin inside the button's tap handler.
+                    // Waiting for the dialog to close first loses the browser
+                    // user gesture, so Chrome correctly refuses to show its
+                    // location permission prompt.
+                    final granted =
+                        await _requestLocationPermissionFromUserGesture();
+                    if (context.mounted) {
+                      Navigator.pop(context, granted);
+                    }
+                  },
+                  onNotNow: () => Navigator.pop(context, false),
+                ),
+              ),
+            ),
+        transitionBuilder: (context, animation, _, child) {
+          final scale = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutBack,
+          );
+          return FadeTransition(
+            opacity: animation,
+            child: ScaleTransition(scale: scale, child: child),
+          );
+        },
+      );
+
+      await prefs.setBool(_locationPromptSeenKey, true);
+      if (useLocation == true && mounted) {
+        await _useLocation(permissionAlreadyGranted: true);
+      }
+    } finally {
+      _locationPromptVisible = false;
+    }
+  }
+
+  Future<bool> _requestLocationPermissionFromUserGesture() async {
+    try {
+      // Do not await any service or permission check before this call. On the
+      // web, requestPermission must be initiated directly by a user gesture.
+      final permission = await Geolocator.requestPermission();
+      return permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _maybePromptForNotifications() async {
+    if (!_locationAccessGranted ||
+        _lat == null ||
+        _lng == null ||
+        _notificationPromptVisible ||
+        !NotificationService.canRequestPushAlerts ||
+        !mounted) {
+      return;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_notificationPromptSeenKey) == true || !mounted) return;
+
+    if (await NotificationService.hasPushPermission()) {
+      await prefs.setBool(_notificationPromptSeenKey, true);
+      return;
+    }
+    if (!mounted) return;
+
+    _notificationPromptVisible = true;
+    try {
+      final reduceMotion =
+          MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+      final result = await showGeneralDialog<PushAlertSetupResult?>(
+        context: context,
+        barrierDismissible: false,
+        barrierLabel: 'Notification permission',
+        barrierColor: Colors.black.withValues(alpha: 0.48),
+        transitionDuration:
+            reduceMotion ? Duration.zero : const Duration(milliseconds: 280),
+        pageBuilder:
+            (dialogContext, _, __) => Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: _NotificationPermissionPopup(
+                  onAllow: () async {
+                    // This must begin in the customer's button tap so Chrome
+                    // can show its own notifications Allow / Block prompt.
+                    final setup = await NotificationService.enablePushAlerts();
+                    if (dialogContext.mounted) {
+                      Navigator.pop(dialogContext, setup);
+                    }
+                  },
+                  onNotNow: () => Navigator.pop(dialogContext),
+                ),
+              ),
+            ),
+        transitionBuilder: (context, animation, _, child) {
+          final scale = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutBack,
+          );
+          return FadeTransition(
+            opacity: animation,
+            child: ScaleTransition(scale: scale, child: child),
+          );
+        },
+      );
+
+      await prefs.setBool(_notificationPromptSeenKey, true);
+      if (result != null && result != PushAlertSetupResult.enabled && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_notificationSetupMessage(result))),
+        );
+      }
+    } finally {
+      _notificationPromptVisible = false;
+    }
+  }
+
+  String _notificationSetupMessage(PushAlertSetupResult result) {
+    switch (result) {
+      case PushAlertSetupResult.permissionDenied:
+        return 'Notifications are blocked. Allow them in your browser settings to receive appointment updates.';
+      case PushAlertSetupResult.vapidKeyMissing:
+        return 'Notifications are not configured for this release yet.';
+      case PushAlertSetupResult.tokenUnavailable:
+      case PushAlertSetupResult.failed:
+        return 'We could not enable notifications. Please try again later.';
+      case PushAlertSetupResult.enabled:
+        return '';
+    }
+  }
+
+  /// Used by every visible "Allow location" button. Starting the browser
+  /// request before any other await is essential: Chrome otherwise ignores it
+  /// as a non-user-initiated permission request.
+  Future<void> _requestLocationFromCustomerAction() async {
+    final granted = await _requestLocationPermissionFromUserGesture();
+    if (!granted) {
+      if (mounted) {
+        setState(() => _locationBlocked = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Location is needed to view nearby shops. If it is blocked, allow it in browser site settings.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    await _useLocation(permissionAlreadyGranted: true);
   }
 
   Future<void> _resolveDisplayShopPhoto(Map<String, dynamic> barber) async {
@@ -230,18 +455,49 @@ class _CustomerHomeState extends State<CustomerHome> {
     return candidate?.toString().trim() ?? '';
   }
 
-  Future<void> _useLocation() async {
+  String _cityFromLocation(dynamic location) {
+    if (location is! Map) return '';
+    for (final field in const ['city', 'locality', 'area', 'district']) {
+      final value = location[field]?.toString().trim() ?? '';
+      if (value.isNotEmpty) return value;
+    }
+    return '';
+  }
+
+  String _cityFromLabel(String label) {
+    final normalized = label.trim();
+    if (normalized.isEmpty ||
+        normalized == 'Use my location' ||
+        normalized == 'Location saved' ||
+        normalized == 'Near your saved location') {
+      return '';
+    }
+    return normalized.split(RegExp(r'\\s*[-,]\\s*')).first.trim();
+  }
+
+  Future<String> _savedCity() async {
+    final labelCity = _cityFromLabel(_location);
+    if (labelCity.isNotEmpty) return labelCity;
+    if (_userId == null || _userId!.isEmpty) return '';
+
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw StateError('Turn on location services, then try again.');
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        throw StateError('Allow location access to sort barbers by distance.');
+      final document = await BedrockClient().getDocument('users', _userId!);
+      final profile = _unwrap(document ?? const <String, dynamic>{});
+      return _cityFromLocation(profile['location']);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _useLocation({bool permissionAlreadyGranted = false}) async {
+    try {
+      if (!permissionAlreadyGranted) {
+        final granted = await _requestLocationPermissionFromUserGesture();
+        if (!granted) {
+          throw StateError(
+            'Allow location access to sort barbers by distance.',
+          );
+        }
       }
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -249,10 +505,21 @@ class _CustomerHomeState extends State<CustomerHome> {
           timeLimit: Duration(seconds: 20),
         ),
       );
+      // A city is not part of the browser GPS response. Resolve it only after
+      // the customer has granted location access; the Google key stays on the
+      // backend and an existing saved city remains the offline fallback.
+      final city =
+          await BedrockClient().resolveKeshKartCity(
+            latitude: position.latitude,
+            longitude: position.longitude,
+          ) ??
+          await _savedCity();
+      final label = city.isEmpty ? 'Location saved' : city;
       final location = {
         'lat': position.latitude,
         'lng': position.longitude,
-        'label': 'Near your saved location',
+        'label': label,
+        if (city.isNotEmpty) 'city': city,
       };
       if (_userId == null ||
           await BedrockClient().updateDocument('users', _userId!, {
@@ -264,7 +531,7 @@ class _CustomerHomeState extends State<CustomerHome> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble('lat', position.latitude);
       await prefs.setDouble('lng', position.longitude);
-      await prefs.setString('locationLabel', 'Near your saved location');
+      await prefs.setString('locationLabel', label);
       if (mounted) await _load();
     } catch (error) {
       if (mounted) {
@@ -303,8 +570,12 @@ class _CustomerHomeState extends State<CustomerHome> {
     error: _error,
     barbers: _barbers,
     appointments: _appointments,
+    hasLocation: _locationAccessGranted && _lat != null && _lng != null,
+    locationBlocked: _locationBlocked,
     onRefresh: _load,
-    onLocation: _useLocation,
+    onLocation: () {
+      _requestLocationFromCustomerAction();
+    },
     onHistory: () => _open(const CustomerBookingsPage()),
     onProfile: () => _open(const CustomerProfilePage()),
     onBook: (barber) => _open(ServiceSelectionScreen(barber: barber)),
@@ -312,4 +583,256 @@ class _CustomerHomeState extends State<CustomerHome> {
         kIsWeb ? () => Navigator.of(context).pushNamed('/privacy') : null,
     onTerms: kIsWeb ? () => Navigator.of(context).pushNamed('/terms') : null,
   );
+}
+
+class _LocationPermissionPopup extends StatefulWidget {
+  const _LocationPermissionPopup({
+    required this.onAllow,
+    required this.onNotNow,
+  });
+
+  final Future<void> Function() onAllow;
+  final VoidCallback onNotNow;
+
+  @override
+  State<_LocationPermissionPopup> createState() =>
+      _LocationPermissionPopupState();
+}
+
+class _LocationPermissionPopupState extends State<_LocationPermissionPopup> {
+  var _requesting = false;
+
+  Future<void> _allowLocation() async {
+    setState(() => _requesting = true);
+    await widget.onAllow();
+    if (mounted) setState(() => _requesting = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 390),
+        padding: const EdgeInsets.fromLTRB(24, 26, 24, 18),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFFDF9),
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33091426),
+              blurRadius: 30,
+              offset: Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TweenAnimationBuilder<double>(
+              duration:
+                  reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 520),
+              curve: Curves.easeOutBack,
+              tween: Tween(begin: reduceMotion ? 1.0 : 0.68, end: 1.0),
+              builder:
+                  (context, value, child) =>
+                      Transform.scale(scale: value, child: child),
+              child: Container(
+                width: 70,
+                height: 70,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFF7E8D1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.location_on_rounded,
+                  color: Color(0xFFD48B38),
+                  size: 36,
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Find barbers near you',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0xFF101827),
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 9),
+            const Text(
+              'Allow location access to sort barbers by distance and show nearby shops first.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0xFF5F6673),
+                fontSize: 15,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton.icon(
+                onPressed: _requesting ? null : _allowLocation,
+                icon:
+                    _requesting
+                        ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                        : const Icon(Icons.near_me_rounded),
+                label: Text(
+                  _requesting ? 'Requesting permission…' : 'Allow location',
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: _requesting ? null : widget.onNotNow,
+              child: const Text('Not now'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NotificationPermissionPopup extends StatefulWidget {
+  const _NotificationPermissionPopup({
+    required this.onAllow,
+    required this.onNotNow,
+  });
+
+  final Future<void> Function() onAllow;
+  final VoidCallback onNotNow;
+
+  @override
+  State<_NotificationPermissionPopup> createState() =>
+      _NotificationPermissionPopupState();
+}
+
+class _NotificationPermissionPopupState
+    extends State<_NotificationPermissionPopup> {
+  var _requesting = false;
+
+  Future<void> _allowNotifications() async {
+    setState(() => _requesting = true);
+    await widget.onAllow();
+    if (mounted) setState(() => _requesting = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 390),
+        padding: const EdgeInsets.fromLTRB(24, 26, 24, 18),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFFDF9),
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33091426),
+              blurRadius: 30,
+              offset: Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TweenAnimationBuilder<double>(
+              duration:
+                  reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 520),
+              curve: Curves.easeOutBack,
+              tween: Tween(begin: reduceMotion ? 1.0 : 0.68, end: 1.0),
+              builder:
+                  (context, value, child) =>
+                      Transform.scale(scale: value, child: child),
+              child: Container(
+                width: 70,
+                height: 70,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFE7EFFB),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.notifications_active_rounded,
+                  color: Color(0xFF2768B3),
+                  size: 34,
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Stay updated about your booking',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0xFF101827),
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 9),
+            const Text(
+              'Allow notifications for appointment reminders, queue updates, and booking changes.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0xFF5F6673),
+                fontSize: 15,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton.icon(
+                onPressed: _requesting ? null : _allowNotifications,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF2768B3),
+                  foregroundColor: Colors.white,
+                ),
+                icon:
+                    _requesting
+                        ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                        : const Icon(Icons.notifications_none_rounded),
+                label: Text(
+                  _requesting
+                      ? 'Requesting permission…'
+                      : 'Allow notifications',
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: _requesting ? null : widget.onNotNow,
+              child: const Text('Not now'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

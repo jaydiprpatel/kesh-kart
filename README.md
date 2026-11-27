@@ -22,9 +22,14 @@ It versions `main.dart.js`, clears obsolete Flutter caches once for a new
 release, and reloads the browser once when needed. Users do not need to hard refresh.
 
 ```powershell
+$env:KESH_KART_WEB_VAPID_KEY = 'your-public-firebase-vapid-key'
 .\scripts\build_web_release.ps1 -Portal customer
 .\scripts\build_web_release.ps1 -Portal barber
 ```
+
+The customer portal build requires the public Firebase VAPID key. It is safe
+to embed in the browser bundle, but keep private Firebase credentials out of
+the command and source control.
 
 ## KeshKart Barber Android / Play internal testing
 

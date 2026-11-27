@@ -147,6 +147,9 @@ class _BookingReceiptPageState extends State<BookingReceiptPage> {
 
   @override
   Widget build(BuildContext context) {
+    final isPendingApproval =
+        widget.appointment['status']?.toString().toLowerCase() ==
+        'pending_approval';
     final time = DateFormat('EEEE, d MMM • h:mm a').format(_start);
     final service = _text(
       widget.appointment['service'],
@@ -182,20 +185,30 @@ class _BookingReceiptPageState extends State<BookingReceiptPage> {
                   ),
                   child: Column(
                     children: [
-                      const CircleAvatar(
+                      CircleAvatar(
                         radius: 28,
-                        backgroundColor: Color(0xFFE7F8F0),
+                        backgroundColor:
+                            isPendingApproval
+                                ? const Color(0xFFFEF3C7)
+                                : const Color(0xFFE7F8F0),
                         child: Icon(
-                          Icons.check_rounded,
-                          color: _green,
+                          isPendingApproval
+                              ? Icons.hourglass_top_rounded
+                              : Icons.check_rounded,
+                          color:
+                              isPendingApproval
+                                  ? const Color(0xFFD97706)
+                                  : _green,
                           size: 34,
                         ),
                       ),
                       const SizedBox(height: 14),
-                      const Text(
-                        'Your booking is confirmed',
+                      Text(
+                        isPendingApproval
+                            ? 'Appointment Requested'
+                            : 'Your booking is confirmed',
                         textAlign: TextAlign.center,
-                        style: TextStyle(
+                        style: const TextStyle(
                           color: _ink,
                           fontSize: 22,
                           fontWeight: FontWeight.w900,
@@ -207,6 +220,40 @@ class _BookingReceiptPageState extends State<BookingReceiptPage> {
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Color(0xFF54647A)),
                       ),
+                      if (isPendingApproval) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFBEB),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                color: Color(0xFFD97706),
+                                size: 20,
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'The barber will review and approve your slot shortly. You will receive a WhatsApp confirmation once confirmed.',
+                                  style: TextStyle(
+                                    color: Color(0xFF92400E),
+                                    fontSize: 12.5,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 22),
                       Container(
                         padding: const EdgeInsets.all(14),
@@ -215,7 +262,34 @@ class _BookingReceiptPageState extends State<BookingReceiptPage> {
                           borderRadius: BorderRadius.circular(18),
                         ),
                         child:
-                            _loadingReceipt
+                            isPendingApproval
+                                ? const SizedBox(
+                                  height: 140,
+                                  child: Center(
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.pending_actions_rounded,
+                                          color: Color(0xFFD97706),
+                                          size: 36,
+                                        ),
+                                        SizedBox(height: 8),
+                                        Text(
+                                          'Check-in QR unlocks once\nappointment is approved',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: Color(0xFF54647A),
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                                : _loadingReceipt
                                 ? const SizedBox(
                                   height: 176,
                                   width: 176,

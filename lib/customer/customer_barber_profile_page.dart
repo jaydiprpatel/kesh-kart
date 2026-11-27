@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'directions_icon.dart';
 import 'package:kesh_kart/bedrock_client.dart';
 import 'package:kesh_kart/customer/service_selection_screen.dart';
 import 'package:kesh_kart/theme/keshkart_theme.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// Public, customer-safe view of a barber shop. Editing remains exclusive to
 /// the KeshKart Barber app.
@@ -17,7 +19,7 @@ class CustomerBarberProfilePage extends StatelessWidget {
       barber['shopName'],
       fallback: _text(barber['name'], fallback: 'Barber shop'),
     );
-    final address = _text(barber['shopAddress']);
+    final address = _address(barber);
     final verified =
         _text(barber['verificationStatus']).toLowerCase() == 'approved' ||
         _text(barber['verifiedShopPhotoUrl']).isNotEmpty;
@@ -45,7 +47,12 @@ class CustomerBarberProfilePage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
-          _PhotoGallery(photoSources: _photoSources(barber)),
+          _PhotoGallery(
+            barberId: _text(
+              barber['id'] ?? barber['barberId'] ?? barber['uid'],
+            ),
+            photoSources: _photoSources(barber),
+          ),
           const SizedBox(height: 22),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -99,6 +106,15 @@ class CustomerBarberProfilePage extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => _openDirections(context, barber, address),
+                icon: const DirectionsIcon(size: 18),
+                label: const Text('Get directions'),
+              ),
+            ),
           ],
           const SizedBox(height: 14),
           _InfoCard(
@@ -115,6 +131,16 @@ class CustomerBarberProfilePage extends StatelessWidget {
             title: 'Opening hours',
             body: _openingHours(barber),
           ),
+          if (_text(
+            barber['id'] ?? barber['barberId'] ?? barber['uid'],
+          ).isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _PromotionPanel(
+              barberId: _text(
+                barber['id'] ?? barber['barberId'] ?? barber['uid'],
+              ),
+            ),
+          ],
           const SizedBox(height: 22),
           const Text(
             'Service menu',
@@ -180,6 +206,65 @@ class CustomerBarberProfilePage extends StatelessWidget {
   static String _text(dynamic value, {String fallback = ''}) {
     final text = value?.toString().trim() ?? '';
     return text.isEmpty ? fallback : text;
+  }
+
+  static String _address(Map<String, dynamic> barber) {
+    final direct = _text(
+      barber['shopAddress'],
+      fallback: _text(barber['address']),
+    );
+    if (direct.isNotEmpty) return direct;
+    final location = barber['location'];
+    if (location is Map) {
+      final savedAddress = _text(
+        location['address'],
+        fallback: _text(location['label']),
+      );
+      if (savedAddress.isNotEmpty) return savedAddress;
+      final city = _text(location['city']);
+      final state = _text(location['state']);
+      return [city, state].where((part) => part.isNotEmpty).join(', ');
+    }
+    return '';
+  }
+
+  static String _navigationDestination(
+    Map<String, dynamic> barber,
+    String address,
+  ) {
+    for (final candidate in [barber['location'], barber['verifiedLocation']]) {
+      if (candidate is Map) {
+        final lat = num.tryParse(
+          '${candidate['lat'] ?? candidate['latitude'] ?? ''}',
+        );
+        final lng = num.tryParse(
+          '${candidate['lng'] ?? candidate['longitude'] ?? ''}',
+        );
+        if (lat != null && lng != null) return '$lat,$lng';
+      }
+    }
+    return address;
+  }
+
+  static Future<void> _openDirections(
+    BuildContext context,
+    Map<String, dynamic> barber,
+    String address,
+  ) async {
+    final destination = _navigationDestination(barber, address);
+    if (destination.isEmpty) return;
+    final opened = await launchUrl(
+      Uri.https('www.google.com', '/maps/dir/', {
+        'api': '1',
+        'destination': destination,
+      }),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to open directions.')),
+      );
+    }
   }
 
   static bool _isOpen(Map<String, dynamic> barber) =>
@@ -256,9 +341,96 @@ class CustomerBarberProfilePage extends StatelessWidget {
   }
 }
 
-class _PhotoGallery extends StatefulWidget {
-  const _PhotoGallery({required this.photoSources});
+class _PromotionPanel extends StatefulWidget {
+  const _PromotionPanel({required this.barberId});
+  final String barberId;
 
+  @override
+  State<_PromotionPanel> createState() => _PromotionPanelState();
+}
+
+class _PromotionPanelState extends State<_PromotionPanel> {
+  late final Future<List<Map<String, dynamic>>> _offers = _load();
+
+  Future<List<Map<String, dynamic>>> _load() async {
+    final result = await BedrockClient.instance.keshKartPublicPromotions(
+      widget.barberId,
+    );
+    return (result?['promotions'] as List? ?? [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<List<Map<String, dynamic>>>(
+        future: _offers,
+        builder: (context, snapshot) {
+          final offers = snapshot.data ?? const <Map<String, dynamic>>[];
+          if (offers.isEmpty) return const SizedBox.shrink();
+          return Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF2DB),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: const Color(0xFFFFD38D)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.local_offer_rounded,
+                      color: KeshColors.signatureCoral,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Current offers',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                for (final offer in offers)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${offer['offer_label']}',
+                          style: const TextStyle(
+                            color: KeshColors.signatureCoral,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        Text(
+                          '${offer['title']}',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        if ('${offer['description']}'.isNotEmpty)
+                          Text(
+                            '${offer['description']}',
+                            style: const TextStyle(
+                              color: KeshColors.textSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+}
+
+class _PhotoGallery extends StatefulWidget {
+  const _PhotoGallery({required this.barberId, required this.photoSources});
+
+  final String barberId;
   final List<String> photoSources;
 
   @override
@@ -286,8 +458,26 @@ class _PhotoGalleryState extends State<_PhotoGallery> {
 
   Future<void> _resolvePhotos() async {
     final resolved = <String>[];
+
+    // Shop-verification images are deliberately private in storage. Customers
+    // must never request those paths through the generic storage endpoint,
+    // because only the uploader may read it there. The KeshKart API issues a
+    // short-lived URL only when this barber's verification is approved.
+    final hasVerificationPhoto = widget.photoSources.any(_isVerificationPhoto);
+    if (hasVerificationPhoto && widget.barberId.isNotEmpty) {
+      final approvedUrl = await BedrockClient().getApprovedShopPhotoUrl(
+        widget.barberId,
+      );
+      if (approvedUrl != null && approvedUrl.isNotEmpty) {
+        resolved.add(approvedUrl);
+      }
+    }
+
     for (final source in widget.photoSources) {
       try {
+        if (_isVerificationPhoto(source)) {
+          continue;
+        }
         // Older barber profiles stored a time-limited download URL instead of
         // its storage path. getDownloadUrl extracts the path from those URLs
         // and gives the customer a fresh URL before it can expire again.
@@ -298,6 +488,12 @@ class _PhotoGalleryState extends State<_PhotoGallery> {
       }
     }
     if (mounted) setState(() => _photos = resolved.toSet().toList());
+  }
+
+  static bool _isVerificationPhoto(String source) {
+    final normalized = source.toLowerCase();
+    return normalized.startsWith('shop_verifications/') ||
+        normalized.contains('/shop_verifications/');
   }
 
   @override

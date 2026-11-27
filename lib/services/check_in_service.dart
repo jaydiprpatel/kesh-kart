@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolocator/geolocator.dart';
 import '../bedrock_client.dart';
+import 'auth_token_store.dart';
 
 class CheckInResponse {
   final bool success;
@@ -68,8 +68,10 @@ class CheckInService {
       }
 
       // 2. Call Bedrock Backend API
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('bedrock_token');
+      var token = await AuthTokenStore.readAccessToken();
+      if (token == null && await BedrockClient.instance.restoreSession()) {
+        token = await AuthTokenStore.readAccessToken();
+      }
 
       if (token == null) {
         return CheckInResponse(

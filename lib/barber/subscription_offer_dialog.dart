@@ -463,18 +463,21 @@ class _SubscriptionOfferDialogState extends State<SubscriptionOfferDialog> {
     ),
     child: Column(
       children: [
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          value: _accepted,
-          activeColor: KeshColors.navyPrimary,
-          onChanged: (value) => setState(() => _accepted = value ?? false),
-          title: const Text(
-            'I agree to the subscription terms and conditions.',
-            style: TextStyle(
-              color: KeshColors.navyPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+        Material(
+          color: Colors.transparent,
+          child: CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _accepted,
+            activeColor: KeshColors.navyPrimary,
+            onChanged: (value) => setState(() => _accepted = value ?? false),
+            title: const Text(
+              'I agree to the subscription terms and conditions.',
+              style: TextStyle(
+                color: KeshColors.navyPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ),

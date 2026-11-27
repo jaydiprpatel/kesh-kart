@@ -37,9 +37,6 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
-  final TextEditingController _passwordController = TextEditingController();
-  final TextEditingController _confirmPasswordController =
-      TextEditingController();
   final TextEditingController _pinCodeController = TextEditingController();
   final TextEditingController _stateController = TextEditingController();
   final TextEditingController _cityController = TextEditingController();
@@ -51,8 +48,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   bool _isFetchingLocation = false;
 
-  bool _obscurePassword = true;
-  bool _obscureConfirm = true;
   double _iconOpacity = 0.0;
   late final Timer _timer;
   int _secondsRemaining = 30;
@@ -115,7 +110,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           'Just a moment...',
           style: TextStyle(
             color: Color(0xFF091426),
-            fontFamily: 'Poppins',
+            fontFamily: 'Popins',
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -161,7 +156,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           child: Text(
                             'Will require a few details to get started',
                             style: TextStyle(
-                              fontFamily: 'Poppins',
+                              fontFamily: 'Popins',
                               fontSize: 17,
                               color: Colors.black54,
                               fontStyle: FontStyle.italic,
@@ -520,8 +515,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (role == 'customer') {
       if (_nameController.text.trim().isEmpty ||
           _emailController.text.trim().isEmpty ||
-          _passwordController.text.isEmpty ||
-          _confirmPasswordController.text != _passwordController.text ||
           _latitude == null ||
           _longitude == null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -537,8 +530,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (_shopNameController.text.trim().isEmpty ||
           _nameController.text.trim().isEmpty ||
           _emailController.text.trim().isEmpty ||
-          _passwordController.text.isEmpty ||
-          _confirmPasswordController.text != _passwordController.text ||
           _cityController.text.trim().isEmpty ||
           _stateController.text.trim().isEmpty ||
           _pinCodeController.text.trim().isEmpty ||
@@ -555,7 +546,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       final email = _emailController.text.trim();
 
       // 🔍 Check if email already exists in Bedrock
-      final existingUsers = await BedrockClient().queryCollection(
+      final existingUsers = await BedrockClient.instance.typed.queryCollection(
         'users',
         params: {'email': email},
       );
@@ -589,7 +580,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       'name': _nameController.text.trim(),
       'email': _emailController.text.trim(),
       'userType': role,
-      'hasPassword': true,
+      'hasPassword': false,
       'profileCompleted': true,
       'termsAccepted': true,
       'termsVersion': '2026-09-24',
@@ -674,7 +665,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     // 🧱 SAVE TO BEDROCK
     // Use the UID as the document ID for the 'users' collection
-    final result = await BedrockClient().updateDocument('users', uid, userData);
+    final result = await BedrockClient.instance.typed.updateDocument(
+      'users',
+      uid,
+      userData,
+    );
 
     if (result == null) {
       // If update fails (might be because doc doesn't exist yet), try create or handle error
@@ -741,22 +736,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _buildTextField(controller: _nameController, hint: 'Full Name'),
         const SizedBox(height: 20),
         _buildTextField(controller: _emailController, hint: 'Email ID'),
-        const SizedBox(height: 20),
-        _buildTextField(
-          controller: _passwordController,
-          hint: 'Password',
-          obscureText: _obscurePassword,
-          toggleObscure:
-              () => setState(() => _obscurePassword = !_obscurePassword),
-        ),
-        const SizedBox(height: 20),
-        _buildTextField(
-          controller: _confirmPasswordController,
-          hint: 'Confirm Password',
-          obscureText: _obscureConfirm,
-          toggleObscure:
-              () => setState(() => _obscureConfirm = !_obscureConfirm),
-        ),
         const SizedBox(height: 20),
         _buildTextField(
           controller: _pinCodeController,
@@ -828,22 +807,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _buildTextField(controller: _nameController, hint: 'Full Name'),
         const SizedBox(height: 20),
         _buildTextField(controller: _emailController, hint: 'Email ID'),
-        const SizedBox(height: 20),
-        _buildTextField(
-          controller: _passwordController,
-          hint: 'Password',
-          obscureText: _obscurePassword,
-          toggleObscure:
-              () => setState(() => _obscurePassword = !_obscurePassword),
-        ),
-        const SizedBox(height: 20),
-        _buildTextField(
-          controller: _confirmPasswordController,
-          hint: 'Confirm Password',
-          obscureText: _obscureConfirm,
-          toggleObscure:
-              () => setState(() => _obscureConfirm = !_obscureConfirm),
-        ),
         const SizedBox(height: 20),
         _buildLocationPicker(emptyLabel: 'Tap to pick your location'),
       ],
@@ -955,10 +918,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _checkAndCleanPreviousUploads() async {
     try {
-      final doc = await BedrockClient().getDocument('users', widget.userId);
+      final doc = await BedrockClient.instance.typed.getDocument(
+        'users',
+        widget.userId,
+      );
 
       final isProfileCompleted =
-          doc != null && (doc['data']?['profileCompleted'] == true);
+          doc != null && (doc.data['profileCompleted'] == true);
 
       if (!isProfileCompleted) {
         await _cleanupPreviousUploads();

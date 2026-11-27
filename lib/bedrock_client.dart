@@ -5,6 +5,10 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
 
+import 'services/auth_token_store.dart';
+import 'services/web_credential_client.dart';
+import 'services/typed_bedrock_service.dart';
+
 class BedrockClient {
   // Override only in an isolated staging build. Production defaults remain
   // unchanged, so Cashfree sandbox activity cannot reach the live API.
@@ -24,9 +28,22 @@ class BedrockClient {
 
   static final BedrockClient _instance = BedrockClient._internal();
   static final Random _mutationRandom = Random.secure();
+  static final http.Client _credentialClient = createCredentialClient();
+  Future<bool>? _refreshInFlight;
   factory BedrockClient() => _instance;
   static BedrockClient get instance => _instance;
   BedrockClient._internal();
+
+  /// Strongly-typed OpenAPI 3.1 SDK Client
+  TypedBedrockService get typed => TypedBedrockService.instance;
+
+  /// Output diagnostic logs only during debug builds to prevent sensitive URL
+  /// or response leakage in production device logs.
+  static void _log(String message) {
+    if (kDebugMode) {
+      debugPrint(message);
+    }
+  }
 
   /// The Bedrock idempotency store uses a UUID primary key. Keep the generated
   /// value stable for retries of the same request, but never use timestamp
@@ -49,7 +66,7 @@ class BedrockClient {
     final response = await _sendWithRetry(
       'POST',
       uri,
-      headers: {'Content-Type': 'application/json'},
+      headers: _webClientHeaders({'Content-Type': 'application/json'}),
       body: {'project_key': projectKey, 'phone': phone},
     );
     final data = jsonDecode(response.body);
@@ -71,17 +88,17 @@ class BedrockClient {
     );
 
     if (response is Map<String, dynamic>) {
-      final prefs = await SharedPreferences.getInstance();
       final accessToken = response['access_token'];
       final refreshToken = response['refresh_token'];
       final userId = response['user_id'];
       if (accessToken != null) {
-        await prefs.setString('bedrock_token', accessToken.toString());
-      }
-      if (refreshToken != null) {
-        await prefs.setString('bedrock_refresh_token', refreshToken.toString());
+        await AuthTokenStore.writeTokens(
+          accessToken: accessToken.toString(),
+          refreshToken: refreshToken?.toString(),
+        );
       }
       if (userId != null) {
+        final prefs = await SharedPreferences.getInstance();
         await prefs.setString('bedrock_user_id', userId.toString());
       }
       return response;
@@ -89,27 +106,9 @@ class BedrockClient {
     return null;
   }
 
-  /// Restricted to the single server-configured Razorpay reviewer account.
-  /// Normal KeshKart accounts continue to use OTP sign-in.
-  Future<Map<String, dynamic>?> loginAsRazorpayReviewer({
-    required String phone,
-    required String password,
-  }) async {
-    final response = await _publicRequest(
-      'POST',
-      'auth/reviewer/login',
-      body: {'project_key': projectKey, 'phone': phone, 'password': password},
-    );
-    if (response is Map<String, dynamic>) {
-      await _storeAuthTokens(response);
-      return response;
-    }
-    return null;
-  }
-
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
-    final refreshToken = prefs.getString('bedrock_refresh_token');
+    final refreshToken = await AuthTokenStore.readRefreshToken();
     try {
       await _authenticatedRequest(
         'POST',
@@ -119,8 +118,7 @@ class BedrockClient {
     } catch (_) {
       // Ignore network errors during logout
     }
-    await prefs.remove('bedrock_token');
-    await prefs.remove('bedrock_refresh_token');
+    await AuthTokenStore.clear();
     await prefs.remove('bedrock_user_id');
     await prefs.remove('isLoggedIn');
     await prefs.remove('role');
@@ -128,19 +126,20 @@ class BedrockClient {
   }
 
   Future<bool> deleteAccount() async {
-    final prefs = await SharedPreferences.getInstance();
-    final refreshToken = prefs.getString('bedrock_refresh_token');
+    final refreshToken = await AuthTokenStore.readRefreshToken();
     try {
       final res = await _authenticatedRequest(
         'POST',
         'auth/delete-account',
         body: refreshToken != null ? {'refresh_token': refreshToken} : null,
       );
-      await logout();
-      return res is Map && res['success'] == true;
+      final deleted = res is Map && res['success'] == true;
+      if (deleted) {
+        await logout();
+      }
+      return deleted;
     } catch (_) {
-      await logout();
-      return true;
+      return false;
     }
   }
 
@@ -195,7 +194,7 @@ class BedrockClient {
       final response = await _sendWithRetry(
         'POST',
         Uri.parse('$baseUrl/api/v1/auth/truecaller/login/'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _webClientHeaders({'Content-Type': 'application/json'}),
         body: body,
       );
       final decoded = jsonDecode(response.body);
@@ -209,7 +208,7 @@ class BedrockClient {
       }
       return decoded;
     } catch (e) {
-      debugPrint('Truecaller Login Error: $e');
+      _log('Truecaller Login Error: $e');
       return {'success': false, 'error': e.toString()};
     }
   }
@@ -220,10 +219,10 @@ class BedrockClient {
     final refreshToken = response['refresh_token'];
     final userId = response['user_id'];
     if (accessToken != null) {
-      await prefs.setString('bedrock_token', accessToken.toString());
-    }
-    if (refreshToken != null) {
-      await prefs.setString('bedrock_refresh_token', refreshToken.toString());
+      await AuthTokenStore.writeTokens(
+        accessToken: accessToken.toString(),
+        refreshToken: refreshToken?.toString(),
+      );
     }
     if (userId != null) {
       await prefs.setString('bedrock_user_id', userId.toString());
@@ -245,6 +244,34 @@ class BedrockClient {
           preserveError: preserveError,
         )
         as Map<String, dynamic>?;
+  }
+
+  /// Updates the signed-in barber's own public open/closed state without
+  /// relying on legacy generic-document ownership metadata.
+  Future<Map<String, dynamic>?> setKeshKartShopStatus(bool isOpen) async {
+    final response = await _authenticatedRequest(
+      'POST',
+      'keshkart/shop-status',
+      body: {'is_open': isOpen},
+      preserveError: true,
+    );
+    return response is Map<String, dynamic> ? response : null;
+  }
+
+  /// Reads the server-curated customer directory.  Barber profiles themselves
+  /// remain private; this endpoint returns only approved, live shop details.
+  Future<List<dynamic>> discoverKeshKartBarbers({
+    bool throwOnError = false,
+  }) async {
+    final response = await _authenticatedRequest('GET', 'keshkart/discover');
+    if (response is Map<String, dynamic>) {
+      final barbers = response['barbers'];
+      if (barbers is List) return barbers;
+    }
+    if (throwOnError) {
+      throw StateError('Barber directory could not be loaded.');
+    }
+    return [];
   }
 
   /// Generic authenticated GET to fetch a single document.
@@ -328,11 +355,11 @@ class BedrockClient {
         final data = jsonDecode(response.body);
         if (data is List) return data;
       }
-      debugPrint(
+      _log(
         'Style Recommendations Failed: ${response.statusCode} - ${response.body}',
       );
     } catch (e) {
-      debugPrint('Style Recommendations Error: $e');
+      _log('Style Recommendations Error: $e');
     }
 
     return [];
@@ -357,10 +384,18 @@ class BedrockClient {
     String contentType = 'image/jpeg',
     bool retried = false,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('bedrock_token');
+    var token = await AuthTokenStore.readAccessToken();
+    if (token == null && !retried && await _refreshAccessToken()) {
+      return uploadBytes(
+        bytes,
+        path,
+        filename: filename,
+        contentType: contentType,
+        retried: true,
+      );
+    }
     if (token == null || bytes.isEmpty) {
-      debugPrint('Bedrock Upload Error: missing access token or image bytes.');
+      _log('Bedrock Upload Error: missing access token or image bytes.');
       return null;
     }
 
@@ -393,7 +428,7 @@ class BedrockClient {
         );
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        debugPrint('Bedrock byte upload failed: ${response.statusCode}');
+        _log('Bedrock byte upload failed: ${response.statusCode}');
         return null;
       }
 
@@ -402,7 +437,7 @@ class BedrockClient {
       if (downloadUrl == null || downloadUrl.isEmpty) return null;
       return await _verifyDownloadUrl(downloadUrl) ? downloadUrl : null;
     } catch (error) {
-      debugPrint('Bedrock byte upload error: $error');
+      _log('Bedrock byte upload error: $error');
       return null;
     }
   }
@@ -413,18 +448,25 @@ class BedrockClient {
     required String contentType,
     bool retried = false,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('bedrock_token');
+    var token = await AuthTokenStore.readAccessToken();
     final fileExists = await file.exists();
     final fileSize = fileExists ? await file.length() : -1;
 
     if (token == null) {
-      debugPrint('Bedrock Upload Error: No access token found.');
+      if (!retried && await _refreshAccessToken()) {
+        return _uploadFileWithAuth(
+          file,
+          path,
+          contentType: contentType,
+          retried: true,
+        );
+      }
+      _log('Bedrock Upload Error: No access token found.');
       return null;
     }
 
     try {
-      debugPrint(
+      _log(
         '[KeshKartUpload] start path=$path contentType=$contentType '
         'file=${file.path} exists=$fileExists bytes=$fileSize',
       );
@@ -444,7 +486,7 @@ class BedrockClient {
 
       final streamed = await request.send();
       final response = await http.Response.fromStream(streamed);
-      debugPrint(
+      _log(
         '[KeshKartUpload] response status=${response.statusCode} body=${response.body}',
       );
 
@@ -464,25 +506,25 @@ class BedrockClient {
         final data = jsonDecode(response.body);
         final downloadUrl = data['download_url'] as String?;
         if (downloadUrl == null || downloadUrl.isEmpty) {
-          debugPrint('Bedrock Upload Failed: response missing download_url');
+          _log('Bedrock Upload Failed: response missing download_url');
           return null;
         }
         final isReadable = await _verifyDownloadUrl(downloadUrl);
         if (!isReadable) {
-          debugPrint('Bedrock Upload Failed: uploaded file is not readable.');
+          _log('Bedrock Upload Failed: uploaded file is not readable.');
           return null;
         }
-        debugPrint(
+        _log(
           '[KeshKartUpload] success path=$path url=${_safeLogUrl(downloadUrl)}',
         );
         return downloadUrl;
       }
 
-      debugPrint(
+      _log(
         'Bedrock Upload Failed: ${response.statusCode} - ${response.body}',
       );
     } catch (e) {
-      debugPrint('Bedrock Upload Error: $e');
+      _log('Bedrock Upload Error: $e');
     }
 
     return null;
@@ -493,18 +535,18 @@ class BedrockClient {
       final response = await http
           .get(Uri.parse(downloadUrl))
           .timeout(requestTimeout);
-      debugPrint(
+      _log(
         '[KeshKartUpload] verify status=${response.statusCode} '
         'url=${_safeLogUrl(downloadUrl)} bytes=${response.bodyBytes.length}',
       );
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return true;
       }
-      debugPrint(
+      _log(
         'Bedrock Upload Verify Failed: ${response.statusCode} - ${response.body}',
       );
     } catch (e) {
-      debugPrint('Bedrock Upload Verify Error: $e');
+      _log('Bedrock Upload Verify Error: $e');
     }
     return false;
   }
@@ -520,11 +562,13 @@ class BedrockClient {
     final storagePath = _storagePathFromUrl(pathOrUrl);
     if (storagePath == null || storagePath.isEmpty) return null;
 
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('bedrock_token');
+    var token = await AuthTokenStore.readAccessToken();
 
     if (token == null) {
-      debugPrint('Bedrock Download URL Error: No access token found.');
+      if (!retried && await _refreshAccessToken()) {
+        return _getDownloadUrlWithAuth(pathOrUrl, retried: true);
+      }
+      _log('Bedrock Download URL Error: No access token found.');
       return null;
     }
 
@@ -555,11 +599,11 @@ class BedrockClient {
         return data['download_url'] as String?;
       }
 
-      debugPrint(
+      _log(
         'Bedrock Download URL Failed: ${response.statusCode} - ${response.body}',
       );
     } catch (e) {
-      debugPrint('Bedrock Download URL Error: $e');
+      _log('Bedrock Download URL Error: $e');
     }
 
     return null;
@@ -582,6 +626,21 @@ class BedrockClient {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Converts a customer-approved GPS position into a display city without
+  /// exposing the Google geocoding key to the Flutter web bundle.
+  Future<String?> resolveKeshKartCity({
+    required double latitude,
+    required double longitude,
+  }) async {
+    final response = await _authenticatedRequest(
+      'POST',
+      'keshkart/location/city',
+      body: {'project_key': projectKey, 'lat': latitude, 'lng': longitude},
+    );
+    final city = response is Map ? response['city']?.toString().trim() : '';
+    return city == null || city.isEmpty ? null : city;
   }
 
   Future<Map<String, dynamic>?> submitShopVerification({
@@ -682,6 +741,118 @@ class BedrockClient {
         as Map<String, dynamic>?;
   }
 
+  Future<Map<String, dynamic>?> keshKartStaff({
+    Map<String, dynamic>? changes,
+  }) async {
+    return await _authenticatedRequest(
+          changes == null ? 'GET' : 'POST',
+          'payments/keshkart/staff',
+          body: changes,
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartAvailability({
+    Map<String, dynamic>? changes,
+  }) async {
+    return await _authenticatedRequest(
+          changes == null ? 'GET' : 'POST',
+          'payments/keshkart/availability',
+          body: changes,
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartPublicAvailability(
+    String barberId, {
+    required String date,
+  }) async {
+    return await _authenticatedRequest(
+          'GET',
+          'payments/keshkart/barbers/$barberId/availability?date=$date',
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartWalkIns({
+    Map<String, dynamic>? changes,
+  }) async {
+    return await _authenticatedRequest(
+          changes == null ? 'GET' : 'POST',
+          'payments/keshkart/walk-ins',
+          body: changes,
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartPromotions({
+    Map<String, dynamic>? changes,
+  }) async {
+    return await _authenticatedRequest(
+          changes == null ? 'GET' : 'POST',
+          'payments/keshkart/promotions',
+          body: changes,
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartPublicPromotions(
+    String barberId,
+  ) async {
+    return await _authenticatedRequest(
+          'GET',
+          'payments/keshkart/barbers/$barberId/promotions',
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartDiscoverPromotions(
+    Iterable<String> barberIds,
+  ) async {
+    final ids = barberIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .take(24)
+        .toList(growable: false);
+    if (ids.isEmpty) return const {'offers': <String, dynamic>{}};
+    final query = Uri(queryParameters: {'barber_ids': ids.join(',')}).query;
+    return await _authenticatedRequest(
+          'GET',
+          'payments/keshkart/discover-promotions?$query',
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> keshKartWalkInStatus(String barberId) async {
+    return await _authenticatedRequest(
+          'GET',
+          'payments/keshkart/barbers/$barberId/walk-in-status',
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
+  Future<Map<String, dynamic>?> recordKeshKartAppointmentSale(
+    String appointmentId,
+    int amountPaise,
+  ) async {
+    return await _authenticatedRequest(
+          'POST',
+          'payments/keshkart/appointment-settlement',
+          body: {'appointment_id': appointmentId, 'amount_paise': amountPaise},
+          preserveError: true,
+        )
+        as Map<String, dynamic>?;
+  }
+
   Future<Map<String, dynamic>?> createKeshKartRazorpayOrder(
     String planCode, {
     required Map<String, dynamic> quote,
@@ -743,6 +914,16 @@ class BedrockClient {
         as Map<String, dynamic>?;
   }
 
+  Future<String?> createRealtimeTicket() async {
+    final response = await _authenticatedRequest(
+      'POST',
+      'auth/realtime-ticket',
+    );
+    if (response is! Map) return null;
+    final ticket = response['ticket']?.toString();
+    return ticket == null || ticket.isEmpty ? null : ticket;
+  }
+
   Future<dynamic> _authenticatedRequest(
     String method,
     String path, {
@@ -751,11 +932,23 @@ class BedrockClient {
     String? mutationId,
     bool preserveError = false,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('bedrock_token');
+    final token = await AuthTokenStore.readAccessToken();
 
     if (token == null) {
-      debugPrint('Bedrock Error: No access token found. Please login first.');
+      // Web sessions deliberately keep no bearer token in browser storage.
+      // On a reload, obtain a short-lived access token from the Secure,
+      // HttpOnly refresh cookie before making the protected request.
+      if (!retried && await _refreshAccessToken()) {
+        return _authenticatedRequest(
+          method,
+          path,
+          body: body,
+          retried: true,
+          mutationId: mutationId,
+          preserveError: preserveError,
+        );
+      }
+      _log('Bedrock Error: No access token found. Please login first.');
       return null;
     }
 
@@ -763,20 +956,16 @@ class BedrockClient {
         mutationId ??
         ((method == 'POST' || method == 'PATCH') ? _newMutationId() : null);
 
-    final headers = {
+    final headers = _webClientHeaders({
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
       'X-Project-Key': projectKey,
-    };
+    });
     if (effectiveMutationId != null) {
       headers['X-Mutation-ID'] = effectiveMutationId;
     }
 
-    final cleanPath = path.replaceAll(RegExp(r'^/+|/+$'), '');
-    final uri =
-        path.contains('http')
-            ? Uri.parse(path)
-            : Uri.parse('$baseUrl/api/v1/$cleanPath/');
+    final uri = _apiUri(path);
 
     try {
       final response = await _sendWithRetry(
@@ -816,7 +1005,7 @@ class BedrockClient {
               };
             }
           } on FormatException {
-            debugPrint(
+            _log(
               'Bedrock Request Failed ($method $path): ${response.statusCode} returned non-JSON data.',
             );
             return {
@@ -825,13 +1014,13 @@ class BedrockClient {
             };
           }
         }
-        debugPrint(
+        _log(
           'Bedrock Request Failed ($method $path): ${response.statusCode} - ${response.body}',
         );
         return null;
       }
     } catch (e) {
-      debugPrint('Bedrock Request Error ($method $path): $e');
+      _log('Bedrock Request Error ($method $path): $e');
       if (preserveError) {
         return {
           'error':
@@ -842,24 +1031,49 @@ class BedrockClient {
     }
   }
 
+  /// Builds a versioned API URL without treating a query string as part of the
+  /// path.  In particular, public availability uses `?date=YYYY-MM-DD`; the
+  /// trailing slash must appear before that query, not after it.
+  Uri _apiUri(String path) {
+    final requested = Uri.parse(path);
+    if (requested.hasScheme) return requested;
+
+    final cleanPath = requested.path.replaceAll(RegExp(r'^/+|/+$'), '');
+    return Uri.parse(
+      '$baseUrl/api/v1/$cleanPath/',
+    ).replace(query: requested.hasQuery ? requested.query : null);
+  }
+
   Future<bool> _refreshAccessToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    final refreshToken = prefs.getString('bedrock_refresh_token');
-    if (refreshToken == null || refreshToken.isEmpty) {
-      debugPrint('Bedrock Token Refresh: no refresh token available.');
-      return false;
-    }
+    final activeRefresh = _refreshInFlight;
+    if (activeRefresh != null) return activeRefresh;
+
+    final refresh = _refreshAccessTokenOnce();
+    _refreshInFlight = refresh;
+    refresh.whenComplete(() {
+      if (identical(_refreshInFlight, refresh)) {
+        _refreshInFlight = null;
+      }
+    });
+    return refresh;
+  }
+
+  Future<bool> _refreshAccessTokenOnce() async {
+    final refreshToken = await AuthTokenStore.readRefreshToken();
 
     try {
       final response = await _sendWithRetry(
         'POST',
         Uri.parse('$baseUrl/api/v1/auth/refresh/'),
-        headers: {'Content-Type': 'application/json'},
-        body: {'refresh_token': refreshToken},
+        headers: _webClientHeaders({'Content-Type': 'application/json'}),
+        body:
+            refreshToken == null || refreshToken.isEmpty
+                ? null
+                : {'refresh_token': refreshToken},
       );
-      debugPrint('Bedrock Token Refresh: status=${response.statusCode}');
+      _log('Bedrock Token Refresh: status=${response.statusCode}');
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        debugPrint('Bedrock Token Refresh Failed: ${response.body}');
+        _log('Bedrock Token Refresh Failed: ${response.body}');
         return false;
       }
 
@@ -868,19 +1082,27 @@ class BedrockClient {
       final newRefreshToken = data['refresh_token'];
       if (accessToken == null) return false;
 
-      await prefs.setString('bedrock_token', accessToken.toString());
-      if (newRefreshToken != null) {
-        await prefs.setString(
-          'bedrock_refresh_token',
-          newRefreshToken.toString(),
-        );
-      }
+      await AuthTokenStore.writeTokens(
+        accessToken: accessToken.toString(),
+        refreshToken: newRefreshToken?.toString(),
+      );
       return true;
     } catch (e) {
-      debugPrint('Bedrock Token Refresh Error: $e');
+      _log('Bedrock Token Refresh Error: $e');
       return false;
     }
   }
+
+  /// Restores an authenticated session after a browser reload. Native apps
+  /// read their token from encrypted storage; the web portal refreshes from
+  /// its HttpOnly cookie without exposing the refresh token to JavaScript.
+  Future<bool> restoreSession() async {
+    if (await AuthTokenStore.readAccessToken() != null) return true;
+    return _refreshAccessToken();
+  }
+
+  /// Refreshes the active access token using the stored or cookie refresh token.
+  Future<bool> refreshAccessToken() => _refreshAccessToken();
 
   Future<dynamic> _publicRequest(
     String method,
@@ -888,7 +1110,7 @@ class BedrockClient {
     Map<String, dynamic>? body,
   }) async {
     final uri = Uri.parse('$baseUrl/api/v1/$path/');
-    final headers = {'Content-Type': 'application/json'};
+    final headers = _webClientHeaders({'Content-Type': 'application/json'});
 
     try {
       final response = await _sendWithRetry(
@@ -900,12 +1122,12 @@ class BedrockClient {
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return jsonDecode(response.body);
       }
-      debugPrint(
+      _log(
         'Bedrock Public Request Failed ($method $path): ${response.statusCode} - ${response.body}',
       );
       return null;
     } catch (e) {
-      debugPrint('Bedrock Public Request Error ($method $path): $e');
+      _log('Bedrock Public Request Error ($method $path): $e');
       return null;
     }
   }
@@ -931,16 +1153,16 @@ class BedrockClient {
         final encodedBody = body == null ? null : jsonEncode(body);
         switch (method) {
           case 'POST':
-            return await http
+            return await _credentialClient
                 .post(uri, headers: effectiveHeaders, body: encodedBody)
                 .timeout(requestTimeout);
           case 'PATCH':
-            return await http
+            return await _credentialClient
                 .patch(uri, headers: effectiveHeaders, body: encodedBody)
                 .timeout(requestTimeout);
           case 'GET':
           case 'GET_RAW':
-            return await http
+            return await _credentialClient
                 .get(uri, headers: effectiveHeaders)
                 .timeout(requestTimeout);
           default:
@@ -982,5 +1204,10 @@ class BedrockClient {
           signature.length <= 8 ? signature : '${signature.substring(0, 8)}...';
     }
     return uri.replace(queryParameters: safeQuery).toString();
+  }
+
+  static Map<String, String> _webClientHeaders(Map<String, String> headers) {
+    if (!kIsWeb) return headers;
+    return {...headers, 'X-KeshKart-Web-Client': '1'};
   }
 }

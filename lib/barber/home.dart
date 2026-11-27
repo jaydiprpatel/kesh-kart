@@ -8,6 +8,10 @@ import 'package:kesh_kart/barber/barber_receipt_scanner_screen.dart';
 import 'package:kesh_kart/barber/barber_subscription_screen.dart';
 import 'seats_screen.dart';
 import 'insights_screen.dart';
+import 'staff_management_screen.dart';
+import 'availability_screen.dart';
+import 'promotions_screen.dart';
+import 'walk_in_queue_screen.dart';
 import 'package:kesh_kart/bedrock_client.dart';
 import 'package:kesh_kart/commons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,9 +22,18 @@ import '../services/in_app_update_service.dart';
 import 'dart:async';
 
 class BarberHome extends StatefulWidget {
-  const BarberHome({super.key, this.realtime, this.clock});
+  const BarberHome({
+    super.key,
+    this.realtime,
+    this.clock,
+    this.promptForShopVerification = false,
+  });
   final KeshKartRealtimeService? realtime;
   final DateTime Function()? clock;
+
+  /// True only for the first screen shown after a barber completes signup.
+  /// Existing sessions retain the normal dashboard entry point.
+  final bool promptForShopVerification;
 
   @override
   State<BarberHome> createState() => _BarberHomeState();
@@ -147,7 +160,6 @@ class _ShopApprovalCelebration extends StatelessWidget {
 class _BarberHomeState extends State<BarberHome> {
   static const Color _ink = Color(0xFF091426);
   static const Color _muted = Color(0xFF54647A);
-  static const Color _green = Color(0xFF00D084);
 
   late final KeshKartRealtimeService _realtime =
       widget.realtime ?? KeshKartRealtimeService();
@@ -161,17 +173,22 @@ class _BarberHomeState extends State<BarberHome> {
   String _shopName = 'Barber';
   String _verificationStatus = 'unverified';
   List<String> _shopPhotos = [];
+  bool _hasServiceMenu = false;
+  bool _hasActiveSeat = false;
+  bool _hasAvailabilityHours = false;
   List<Map<String, dynamic>> _todayAppointments = [];
-  List<Map<String, dynamic>> _upcomingAppointments = [];
+  List<Map<String, dynamic>> _weeklyActivity = [];
   // A failed first query must not be presented as a confirmed empty diary.
   // [BedrockClient.queryCollection] otherwise returns an empty list for a
   // transient authentication/network response, which made bookings appear only
   // after the barber manually refreshed this screen.
   bool _hasLoadedAppointments = false;
   bool _isLoadingAppointments = false;
+  bool _hasLoadedWeeklyActivity = false;
   String? _appointmentLoadError;
   Map<String, dynamic>? _subscription;
   bool _approvalCelebrationShowing = false;
+  bool _initialVerificationPromptShown = false;
 
   bool get _isVerified => _verificationStatus.toLowerCase() == 'approved';
   bool get _isProActive => _subscription?['is_access_active'] == true;
@@ -298,6 +315,7 @@ class _BarberHomeState extends State<BarberHome> {
       _validShopPhotos(prefs.getStringList('shopPhotos') ?? []),
     );
     String? approvalMarker;
+    _ShopSetupState? setup;
 
     if (_shopId.isNotEmpty) {
       final profile = _unwrapData(
@@ -325,20 +343,154 @@ class _BarberHomeState extends State<BarberHome> {
           );
         }
       }
+      setup = await _loadShopSetup(profile);
       if (_realtime.isConnected) {
         _realtime.subscribeDocument(_shopId);
       }
-      await _loadTodayAppointments();
+      await Future.wait<void>([
+        _loadTodayAppointments(),
+        _loadWeeklyActivity(),
+      ]);
     }
 
     if (!mounted) return;
     setState(() {
       _subscription = subscription;
+      _hasServiceMenu = setup?.hasServiceMenu ?? false;
+      _hasActiveSeat = setup?.hasActiveSeat ?? false;
+      _hasAvailabilityHours = setup?.hasAvailabilityHours ?? false;
       _isLoading = false;
     });
+    _showInitialVerificationPromptIfNeeded();
     if (_isVerified) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         unawaited(_maybeCelebrateShopApproval(approvalMarker));
+      });
+    }
+  }
+
+  Future<_ShopSetupState?> _loadShopSetup(Map<String, dynamic> profile) async {
+    if (_shopId.isEmpty) return null;
+    final serviceMenu = _hasSavedService(profile['services']);
+    var activeSeat = false;
+    var availabilityHours = false;
+    try {
+      final response = await BedrockClient.instance.keshKartSeats();
+      final seats = response?['seats'];
+      activeSeat =
+          seats is List &&
+          seats.any((seat) => seat is Map && seat['is_active'] != false);
+    } catch (_) {
+      // A failed readiness request must not make the shop appear ready.
+    }
+    try {
+      final response = await BedrockClient.instance.keshKartAvailability();
+      final availability = response?['availability'];
+      if (availability is Map) {
+        final schedule = availability['weekly_schedule'];
+        // New API responses explicitly say whether the hours have been saved.
+        // Older deployed API versions returned the same schedule without that
+        // flag, even after a successful save.  Treat a missing flag as a
+        // legacy saved response so the dashboard does not keep showing a
+        // false setup warning.  A real `false` remains authoritative.
+        final isConfigured = availability['is_configured'];
+        availabilityHours =
+            isConfigured != false &&
+            availability['is_accepting_bookings'] != false &&
+            schedule is Map &&
+            schedule.values.any((day) => day is Map && day['enabled'] == true);
+      }
+    } catch (_) {
+      // A failed readiness request must not make the shop appear ready.
+    }
+    return _ShopSetupState(
+      hasServiceMenu: serviceMenu,
+      hasActiveSeat: activeSeat,
+      hasAvailabilityHours: availabilityHours,
+    );
+  }
+
+  bool _hasSavedService(Object? value) {
+    return value is List &&
+        value.any(
+          (service) =>
+              service is Map &&
+              service['name']?.toString().trim().isNotEmpty == true,
+        );
+  }
+
+  void _showInitialVerificationPromptIfNeeded() {
+    if (!widget.promptForShopVerification ||
+        _initialVerificationPromptShown ||
+        _isVerified ||
+        _verificationStatus.toLowerCase() == 'pending' ||
+        !mounted) {
+      return;
+    }
+    _initialVerificationPromptShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder:
+            (dialogContext) => AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+              ),
+              icon: const Icon(
+                Icons.storefront_rounded,
+                color: KeshColors.proGold,
+                size: 38,
+              ),
+              title: const Text(
+                'One last step: verify your shop',
+                textAlign: TextAlign.center,
+              ),
+              content: const Text(
+                'Take a live photo of your shop front from your shop location. '
+                'After approval, customers can find your shop and book with you.',
+                textAlign: TextAlign.center,
+              ),
+              actionsAlignment: MainAxisAlignment.center,
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Do this later'),
+                ),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(dialogContext).pop();
+                    _openProfile(promptForShopVerification: true);
+                  },
+                  icon: const Icon(Icons.camera_alt_rounded),
+                  label: const Text('Take shop photo'),
+                ),
+              ],
+            ),
+      );
+    });
+  }
+
+  Future<void> _loadWeeklyActivity() async {
+    try {
+      final analytics = await BedrockClient().barberAnalytics(days: 7);
+      final daily = analytics?['daily'];
+      final rows =
+          (daily is List ? daily : const <dynamic>[])
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList();
+      if (!mounted) return;
+      setState(() {
+        _weeklyActivity = rows;
+        _hasLoadedWeeklyActivity = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _weeklyActivity = [];
+        _hasLoadedWeeklyActivity = true;
       });
     }
   }
@@ -427,22 +579,9 @@ class _BarberHomeState extends State<BarberHome> {
             final slot = _millis(doc['slotStart'] ?? doc['time']);
             return slot >= start && slot < end;
           }).toList();
-      final upcoming =
-          appointments.where((doc) {
-            final slot = _millis(doc['slotStart'] ?? doc['time']);
-            return slot >= now.millisecondsSinceEpoch &&
-                const {
-                  'booked',
-                  'scheduled',
-                  'confirmed',
-                  'arrived',
-                  'in_progress',
-                }.contains(_status(doc));
-          }).toList();
       if (!mounted) return;
       setState(() {
         _todayAppointments = today;
-        _upcomingAppointments = upcoming;
         _hasLoadedAppointments = true;
         _isLoadingAppointments = false;
         _appointmentLoadError = null;
@@ -468,17 +607,38 @@ class _BarberHomeState extends State<BarberHome> {
       _showVerificationRequired();
       return;
     }
+    if (value &&
+        (!_hasServiceMenu || !_hasActiveSeat || !_hasAvailabilityHours)) {
+      _showShopSetupRequired();
+      return;
+    }
     setState(() => _updatingOpen = true);
     try {
-      final result = await BedrockClient().updateDocument('users', _shopId, {
-        'isActive': value,
-        'isOpen': value,
-      });
-      if (result == null) {
-        if (mounted) {
+      if (value) {
+        final subscription =
+            await BedrockClient.instance.getKeshKartSubscription();
+        if (!mounted) return;
+        setState(() => _subscription = subscription);
+        if (!_isProActive) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Shop status could not be saved. Please retry.'),
+              content: Text(
+                'Activate your Pro subscription before opening the shop. An active Pro coupon also qualifies.',
+              ),
+            ),
+          );
+          return;
+        }
+      }
+      final result = await BedrockClient().setKeshKartShopStatus(value);
+      if (result == null || result['success'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                result?['error']?.toString() ??
+                    'Shop status could not be saved. Please retry.',
+              ),
             ),
           );
         }
@@ -502,148 +662,23 @@ class _BarberHomeState extends State<BarberHome> {
     );
   }
 
+  void _showShopSetupRequired() {
+    final missing = [
+      if (!_hasServiceMenu) 'service menu',
+      if (!_hasActiveSeat) 'active seat',
+      if (!_hasAvailabilityHours) 'availability hours',
+    ];
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Complete your ${missing.join(', ')} before opening the shop.',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.dark,
-        statusBarBrightness: Brightness.light,
-        systemNavigationBarColor: Colors.white,
-        systemNavigationBarIconBrightness: Brightness.dark,
-      ),
-      child: Scaffold(
-        backgroundColor: KeshColors.warmIvory,
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: 0,
-          onDestinationSelected: (index) {
-            if (index == 1) _openInsights();
-            if (index == 2) _openInsights(customers: true);
-            if (index == 3) _openProfile();
-          },
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.space_dashboard_outlined),
-              label: 'Today',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.insights_outlined),
-              label: 'Insights',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.people_outline),
-              label: 'Customers',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.storefront_outlined),
-              label: 'My shop',
-            ),
-          ],
-        ),
-        body: SafeArea(
-          child:
-              _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : KeshKartDesktopFrame(
-                    maxWidth: 1180,
-                    child: RefreshIndicator(
-                      onRefresh: _loadDashboard,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final wide =
-                              KeshKartDesktopFrame.isWide(context) &&
-                              constraints.maxWidth >= 900;
-                          return ListView(
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            padding: EdgeInsets.fromLTRB(
-                              wide ? 28 : 16,
-                              wide ? 24 : 12,
-                              wide ? 28 : 16,
-                              28,
-                            ),
-                            children: [
-                              _buildHeader(),
-                              _buildStudioPulse(),
-                              const SizedBox(height: 20),
-                              _buildInsightsEntry(),
-                              const SizedBox(height: 20),
-                              if (wide)
-                                _buildDesktopDashboard()
-                              else
-                                ..._buildMobileDashboard(),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-        ),
-      ),
-    );
-  }
-
-  List<Widget> _buildMobileDashboard() => [
-    if (_verificationStatus.toLowerCase() != 'approved') ...[
-      _buildVerificationNotice(),
-      const SizedBox(height: 16),
-    ],
-    _buildOpenCard(),
-    const SizedBox(height: 16),
-    _buildSummaryGrid(),
-    const SizedBox(height: 16),
-    _buildNextAppointment(),
-    const SizedBox(height: 22),
-    _sectionTitle('Quick Actions'),
-    const SizedBox(height: 12),
-    _buildQuickActions(),
-    const SizedBox(height: 22),
-    _sectionTitle('Today Appointments'),
-    const SizedBox(height: 12),
-    _buildAppointmentList(),
-  ];
-
-  Widget _buildDesktopDashboard() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          flex: 7,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (_verificationStatus.toLowerCase() != 'approved') ...[
-                _buildVerificationNotice(),
-                const SizedBox(height: 16),
-              ],
-              _buildOpenCard(),
-              const SizedBox(height: 16),
-              _buildSummaryGrid(),
-              const SizedBox(height: 24),
-              _sectionTitle('Quick Actions'),
-              const SizedBox(height: 12),
-              _buildQuickActions(),
-            ],
-          ),
-        ),
-        const SizedBox(width: 24),
-        Expanded(
-          flex: 5,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildNextAppointment(),
-              const SizedBox(height: 24),
-              _sectionTitle('Today Appointments'),
-              const SizedBox(height: 12),
-              _buildAppointmentList(),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildStudioPulse() {
     final queue =
         _todayAppointments
             .where((doc) => ['arrived', 'in_progress'].contains(_status(doc)))
@@ -655,237 +690,807 @@ class _BarberHomeState extends State<BarberHome> {
             )
             .length;
 
-    return Container(
-      margin: const EdgeInsets.only(top: 16),
-      padding: const EdgeInsets.all(28),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [KeshColors.navyPrimary, KeshColors.navySurface],
-        ),
-        borderRadius: BorderRadius.circular(26),
-        boxShadow: [
-          BoxShadow(
-            color: KeshColors.navyPrimary.withValues(alpha: 0.20),
-            blurRadius: 26,
-            offset: const Offset(0, 12),
-          ),
-        ],
+    final bookingsCount =
+        _hasLoadedAppointments ? '${_todayAppointments.length}' : '—';
+    final queueCount = _hasLoadedAppointments ? '$queue' : '—';
+    final completedCount = _hasLoadedAppointments ? '$completed' : '—';
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: Color(0xFF071426),
+        systemNavigationBarIconBrightness: Brightness.light,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: (_isOpen
-                          ? KeshColors.emeraldSuccess
-                          : KeshColors.textMuted)
-                      .withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color:
-                            _isOpen
-                                ? KeshColors.emeraldSuccess
-                                : KeshColors.textMuted,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF071426),
+        bottomNavigationBar: _buildDarkBottomNavigationBar(),
+        body: SafeArea(
+          child:
+              _isLoading
+                  ? const Center(
+                    child: CircularProgressIndicator(color: Color(0xFFE5A93C)),
+                  )
+                  : KeshKartDesktopFrame(
+                    maxWidth: 900,
+                    child: RefreshIndicator(
+                      color: const Color(0xFFE5A93C),
+                      backgroundColor: const Color(0xFF132238),
+                      onRefresh: _loadDashboard,
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                        children: [
+                          _buildTopBrandingRow(),
+                          const SizedBox(height: 20),
+                          _buildShopWelcomeRow(),
+                          const SizedBox(height: 20),
+                          _buildHeroCard(
+                            bookingsCount,
+                            queueCount,
+                            completedCount,
+                          ),
+                          const SizedBox(height: 20),
+                          _buildBeyondTodayCard(),
+                          const SizedBox(height: 24),
+                          if (_verificationStatus.toLowerCase() !=
+                              'approved') ...[
+                            _buildVerificationNotice(),
+                            const SizedBox(height: 18),
+                          ],
+                          if (_todayAppointments.isNotEmpty) ...[
+                            _sectionTitle('Today Appointments'),
+                            const SizedBox(height: 12),
+                            _buildAppointmentList(),
+                            const SizedBox(height: 24),
+                          ],
+                          _sectionTitle('Quick Actions'),
+                          const SizedBox(height: 12),
+                          _buildQuickActions(),
+                          const SizedBox(height: 24),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 7),
-                    Text(
-                      _isOpen ? 'SHOP OPEN' : 'SHOP CLOSED',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              Icon(
-                Icons.insights_rounded,
-                color: KeshColors.proGold.withValues(alpha: 0.9),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Text(
-            DateFormat(
-              'EEEE, d MMMM',
-            ).format(widget.clock?.call() ?? DateTime.now()),
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.7,
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'A better day.\nOne great visit at a time.',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 32,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -1,
-              height: 1.12,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            _todayAppointments.isEmpty
-                ? 'Your workspace is ready. Manage your queue, shop and customers here.'
-                : '${_todayAppointments.length} appointments on today’s calendar. Let’s make every visit count.',
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.68),
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                child: GestureDetector(
-                  onTap: _openQueue,
-                  child: _pulseMetric(
-                    '${_todayAppointments.length}',
-                    'Today',
-                    Icons.calendar_month_rounded,
                   ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _pulseMetric(
-                  '$queue',
-                  'In queue',
-                  Icons.people_alt_rounded,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _pulseMetric(
-                  '$completed',
-                  'Completed',
-                  Icons.done_all_rounded,
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _pulseMetric(String value, String label, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 17, color: KeshColors.proGold),
-          const SizedBox(height: 8),
-          Text(
-            value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w900,
+  Widget _buildTopBrandingRow() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RichText(
+              text: const TextSpan(
+                children: [
+                  TextSpan(
+                    text: 'Kesh',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                  TextSpan(
+                    text: 'Kart',
+                    style: TextStyle(
+                      color: Color(0xFFE5A93C),
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.60),
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
+            const SizedBox(height: 2),
+            const Text(
+              'B A R B E R',
+              style: TextStyle(
+                color: Color(0xFF8B9BB0),
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 3.5,
+              ),
             ),
+          ],
+        ),
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: const Color(0xFF132238),
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
           ),
-        ],
-      ),
+          child: IconButton(
+            padding: EdgeInsets.zero,
+            icon: const Icon(
+              Icons.notifications_none_rounded,
+              color: Color(0xFFE5A93C),
+              size: 22,
+            ),
+            onPressed: () {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('No new notifications right now.'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildShopWelcomeRow() {
+    final hasPhoto = _shopPhotos.isNotEmpty;
     return Row(
       children: [
-        ClipOval(
-          child: SizedBox(
-            width: 48,
-            height: 48,
+        Container(
+          width: 62,
+          height: 62,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: const Color(0xFFCAA052), width: 2.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.25),
+                blurRadius: 8,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: ClipOval(
             child:
-                _shopPhotos.isEmpty
-                    ? Container(
-                      color: _ink,
-                      child: const Icon(Icons.storefront, color: Colors.white),
-                    )
-                    : Image.network(
+                hasPhoto
+                    ? Image.network(
                       _shopPhotos.first,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) {
-                        return Container(
-                          color: _ink,
-                          child: const Icon(
-                            Icons.storefront,
-                            color: Colors.white,
-                          ),
-                        );
-                      },
-                    ),
+                      errorBuilder: (_, __, ___) => _fallbackAvatar(),
+                    )
+                    : _fallbackAvatar(),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 14),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
                 'Welcome back',
-                style: TextStyle(color: _muted, fontSize: 12),
+                style: TextStyle(
+                  color: Color(0xFF8B9BB0),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
+              const SizedBox(height: 2),
               Text(
-                _shopName,
+                _shopName.isNotEmpty ? _shopName : 'Your shop',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  color: _ink,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
+                  color: Colors.white,
+                  fontSize: 21,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: -0.3,
                 ),
+              ),
+              const SizedBox(height: 6),
+              InkWell(
+                onTap: () => _toggleOpen(!_isOpen),
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color:
+                        _isOpen
+                            ? const Color(0xFF0D3327)
+                            : const Color(0xFF1B283A),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color:
+                          _isOpen
+                              ? const Color(0xFF165B45)
+                              : const Color(0xFF33455E),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6.5,
+                        height: 6.5,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color:
+                              _isOpen
+                                  ? const Color(0xFF2DD4BF)
+                                  : const Color(0xFF94A3B8),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _isOpen ? 'SHOP OPEN' : 'SHOP CLOSED',
+                        style: TextStyle(
+                          color:
+                              _isOpen
+                                  ? const Color(0xFF2DD4BF)
+                                  : const Color(0xFF94A3B8),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_isProActive) ...[const SizedBox(width: 8), _buildProBadge()],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _fallbackAvatar() {
+    return Container(
+      color: const Color(0xFF132238),
+      child: const Icon(
+        Icons.storefront_rounded,
+        color: Color(0xFFCAA052),
+        size: 28,
+      ),
+    );
+  }
+
+  Widget _buildHeroCard(
+    String bookingsCount,
+    String queueCount,
+    String completedCount,
+  ) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C192E),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.08),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.35),
+            blurRadius: 20,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: Stack(
+          children: [
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: 220,
+              child: Image.network(
+                'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?w=600&auto=format&fit=crop&q=80',
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox(),
+              ),
+            ),
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      const Color(0xFF0C192E),
+                      const Color(0xFF0C192E).withValues(alpha: 0.94),
+                      const Color(0xFF0C192E).withValues(alpha: 0.65),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 24,
+              right: 22,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'GOOD\nHAIR\nBRIGHTER\nDAYS',
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: const Color(0xFFE5A93C).withValues(alpha: 0.70),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.4,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Container(
+                    width: 22,
+                    height: 2,
+                    color: const Color(0xFFE5A93C).withValues(alpha: 0.70),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'A better day.',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 27,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.6,
+                      height: 1.15,
+                    ),
+                  ),
+                  const Text(
+                    'One great visit\nat a time.',
+                    style: TextStyle(
+                      color: Color(0xFFE5A93C),
+                      fontSize: 27,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.6,
+                      height: 1.15,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: 34,
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE5A93C),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    "Great hair. Happier people.\nThat's the plan.",
+                    style: TextStyle(
+                      color: Color(0xFF9EAEC4),
+                      fontSize: 13.5,
+                      height: 1.4,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildMetricCard(
+                          icon: Icons.calendar_today_rounded,
+                          value: bookingsCount,
+                          label: 'Bookings',
+                          onTap: () {},
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildMetricCard(
+                          icon: Icons.groups_rounded,
+                          value: queueCount,
+                          label: 'In queue',
+                          onTap: _openQueue,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildMetricCard(
+                          icon: Icons.check_rounded,
+                          value: completedCount,
+                          label: 'Completed',
+                          onTap: () {},
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetricCard({
+    required IconData icon,
+    required String value,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        decoration: BoxDecoration(
+          color: const Color(0xFF071426).withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(7),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFFE5A93C), width: 1.5),
+              ),
+              child: Icon(icon, size: 16, color: const Color(0xFFE5A93C)),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              value,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 24,
+                fontWeight: FontWeight.w900,
+                height: 1.1,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Color(0xFF8C9BB0),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBeyondTodayCard() {
+    final weeklyBookings = _weeklyActivity.fold<int>(
+      0,
+      (total, row) => total + _activityCount(row['bookings']),
+    );
+    final progressTitle =
+        !_hasLoadedWeeklyActivity
+            ? 'Loading weekly\nactivity…'
+            : weeklyBookings == 0
+            ? 'Your first booking\nwill show here.'
+            : '$weeklyBookings booking${weeklyBookings == 1 ? '' : 's'}\nthis week.';
+    final progressBody =
+        !_hasLoadedWeeklyActivity
+            ? 'Checking your appointment history.'
+            : weeklyBookings == 0
+            ? 'Keep your shop open to receive bookings.'
+            : 'Based on your recorded appointments.';
+    return InkWell(
+      onTap: () => _openInsights(),
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.18),
+              blurRadius: 18,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: const [
+                    Text(
+                      'Beyond today',
+                      style: TextStyle(
+                        color: Color(0xFF091629),
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      'A quick peek at your progress.',
+                      style: TextStyle(
+                        color: Color(0xFF64748B),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: Color(0xFF64748B),
+                  size: 26,
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(flex: 6, child: _buildMiniBarChart()),
+                Container(
+                  width: 1,
+                  height: 75,
+                  margin: const EdgeInsets.symmetric(horizontal: 14),
+                  color: const Color(0xFFF1EAE0),
+                ),
+                Expanded(
+                  flex: 5,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        progressTitle,
+                        style: const TextStyle(
+                          color: Color(0xFF091629),
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          height: 1.25,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        progressBody,
+                        style: const TextStyle(
+                          color: Color(0xFF64748B),
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMiniBarChart() {
+    if (!_hasLoadedWeeklyActivity) {
+      return const SizedBox(
+        height: 102,
+        child: Center(
+          child: SizedBox(
+            height: 24,
+            width: 24,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    if (_weeklyActivity.isEmpty) {
+      return const SizedBox(
+        height: 102,
+        child: Center(
+          child: Text(
+            'No activity yet',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF64748B),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      );
+    }
+    final maxBookings = _weeklyActivity
+        .map((row) => _activityCount(row['bookings']))
+        .fold<int>(0, (max, value) => value > max ? value : max);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 80,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children:
+                _weeklyActivity.map((day) {
+                  final bookings = _activityCount(day['bookings']);
+                  final isHighlight = bookings > 0 && bookings == maxBookings;
+                  final barHeight =
+                      maxBookings == 0 ? 3.0 : 6 + 56 * bookings / maxBookings;
+                  return Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (isHighlight) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFC7983E),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '$bookings',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                      ],
+                      Container(
+                        width: 14,
+                        height: barHeight,
+                        decoration: BoxDecoration(
+                          color:
+                              isHighlight
+                                  ? const Color(0xFFD4A745)
+                                  : const Color(0xFFEADBCE),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ],
+                  );
+                }).toList(),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children:
+              _weeklyActivity.map((day) {
+                return SizedBox(
+                  width: 20,
+                  child: Text(
+                    _activityLabel(day['date']),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFF8C96A5),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+              }).toList(),
+        ),
+      ],
+    );
+  }
+
+  int _activityCount(dynamic value) {
+    if (value is num) return value.toInt();
+    return int.tryParse('$value') ?? 0;
+  }
+
+  String _activityLabel(dynamic value) {
+    final date = DateTime.tryParse('$value');
+    return date == null ? '—' : DateFormat('E').format(date);
+  }
+
+  Widget _buildDarkBottomNavigationBar() {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xFF071426),
+        border: Border(top: BorderSide(color: Color(0xFF132238), width: 1)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 64,
+          child: Row(
+            children: [
+              _buildDarkNavItem(
+                icon: Icons.home_rounded,
+                label: 'Today',
+                isSelected: true,
+                onTap: () {},
+              ),
+              _buildDarkNavItem(
+                icon: Icons.bar_chart_rounded,
+                label: 'Insights',
+                isSelected: false,
+                onTap: () => _openInsights(customers: false),
+              ),
+              _buildDarkNavItem(
+                icon: Icons.groups_rounded,
+                label: 'Customers',
+                isSelected: false,
+                onTap: () => _openInsights(customers: true),
+              ),
+              _buildDarkNavItem(
+                icon: Icons.storefront_rounded,
+                label: 'My shop',
+                isSelected: false,
+                onTap: _openProfile,
               ),
             ],
           ),
         ),
-        if (_isProActive) ...[_buildProBadge(), const SizedBox(width: 6)],
-        IconButton(
-          onPressed: _openProfile,
-          icon: const Icon(Icons.person_outline, color: _ink),
+      ),
+    );
+  }
+
+  Widget _buildDarkNavItem({
+    required IconData icon,
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    final activeColor = const Color(0xFFE5A93C);
+    final inactiveColor = const Color(0xFF8B9BB0);
+
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              color: isSelected ? activeColor : inactiveColor,
+              size: 24,
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              textScaler: TextScaler.noScaling,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isSelected ? activeColor : inactiveColor,
+                fontSize: 11.5,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Container(
+              height: 3,
+              width: 32,
+              decoration: BoxDecoration(
+                color: isSelected ? activeColor : Colors.transparent,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
@@ -970,91 +1575,33 @@ class _BarberHomeState extends State<BarberHome> {
     setState(() => _shopPhotos = resolved);
   }
 
-  Widget _buildOpenCard() {
-    final canOpen = _isVerified;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: _cardDecoration(),
-      child: Row(
-        children: [
-          _actionIcon(_isOpen ? Icons.lock_open_outlined : Icons.lock_outline),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  !canOpen
-                      ? 'Shop verification required'
-                      : _isOpen
-                      ? 'Shop is open'
-                      : 'Shop is closed',
-                  style: const TextStyle(
-                    color: _ink,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  !canOpen
-                      ? 'Submit a live shop photo from Profile and wait for approval.'
-                      : _isOpen
-                      ? 'Customers can book and check in.'
-                      : 'Turn on when you are ready.',
-                  style: const TextStyle(color: _muted, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          Switch(
-            value: canOpen && _isOpen,
-            activeThumbColor: _green,
-            onChanged:
-                canOpen ? _toggleOpen : (_) => _showVerificationRequired(),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildVerificationNotice() {
     final status = _verificationStatus.toLowerCase();
     final isPending = status == 'pending';
     final isRejected = status == 'rejected';
+    final color =
+        isRejected
+            ? const Color(0xFFEF4444)
+            : isPending
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFF3B82F6);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color:
-            isRejected
-                ? const Color(0xFFFFF1F1)
-                : isPending
-                ? const Color(0xFFFFF8E1)
-                : const Color(0xFFEFF6FF),
+        color: const Color(0xFF101E32),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color:
-              isRejected
-                  ? const Color(0xFFFFCDD2)
-                  : isPending
-                  ? const Color(0xFFFFECB3)
-                  : const Color(0xFFBFDBFE),
-        ),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
       ),
       child: Row(
         children: [
           Icon(
             isRejected
-                ? Icons.error_outline
+                ? Icons.error_outline_rounded
                 : isPending
-                ? Icons.hourglass_top
+                ? Icons.hourglass_top_rounded
                 : Icons.verified_user_outlined,
-            color:
-                isRejected
-                    ? Colors.red
-                    : isPending
-                    ? Colors.orange
-                    : Colors.blue,
+            color: color,
+            size: 24,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -1065,139 +1612,19 @@ class _BarberHomeState extends State<BarberHome> {
                   ? 'Shop verification is under review. Customers will see you after approval.'
                   : 'Verify your shop from Profile to appear in customer discovery.',
               style: const TextStyle(
-                color: _ink,
+                color: Colors.white,
                 fontWeight: FontWeight.w700,
                 fontSize: 13,
               ),
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryGrid() {
-    final queue =
-        _todayAppointments
-            .where((doc) => ['arrived', 'in_progress'].contains(_status(doc)))
-            .length;
-    final completed =
-        _todayAppointments
-            .where(
-              (doc) => ['completed', 'done', 'served'].contains(_status(doc)),
-            )
-            .length;
-    return Row(
-      children: [
-        Expanded(
-          child: _summaryTile(
-            'Today',
-            '${_todayAppointments.length}',
-            Icons.event_note,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(child: _summaryTile('Queue', '$queue', Icons.groups_outlined)),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _summaryTile('Done', '$completed', Icons.check_circle_outline),
-        ),
-      ],
-    );
-  }
-
-  Widget _summaryTile(String label, String value, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: _cardDecoration(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: _ink, size: 20),
-          const SizedBox(height: 10),
-          Text(
-            value,
-            style: const TextStyle(
-              color: _ink,
-              fontSize: 20,
-              fontWeight: FontWeight.w900,
+          TextButton(
+            onPressed: () => _openProfile(promptForShopVerification: true),
+            child: const Text(
+              'Verify',
+              style: TextStyle(color: Color(0xFFE5A93C)),
             ),
           ),
-          const SizedBox(height: 2),
-          Text(label, style: const TextStyle(color: _muted, fontSize: 11)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNextAppointment() {
-    final next =
-        _upcomingAppointments.isEmpty ? null : _upcomingAppointments.first;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: _cardDecoration(),
-      child: Row(
-        children: [
-          _actionIcon(Icons.schedule),
-          const SizedBox(width: 12),
-          Expanded(
-            child:
-                !_hasLoadedAppointments || _isLoadingAppointments
-                    ? const Row(
-                      children: [
-                        SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        SizedBox(width: 10),
-                        Text(
-                          'Loading upcoming appointments…',
-                          style: TextStyle(color: _muted, fontSize: 12),
-                        ),
-                      ],
-                    )
-                    : next == null
-                    ? const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'No upcoming slot',
-                          style: TextStyle(
-                            color: _ink,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        SizedBox(height: 3),
-                        Text(
-                          'New bookings will appear here.',
-                          style: TextStyle(color: _muted, fontSize: 12),
-                        ),
-                      ],
-                    )
-                    : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _text(next['customerName'], fallback: 'Customer'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: _ink,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '${_timeLabel(next['slotStart'] ?? next['time'])} - ${_titleCase(_status(next))}',
-                          style: const TextStyle(color: _muted, fontSize: 12),
-                        ),
-                      ],
-                    ),
-          ),
-          TextButton(onPressed: _openQueue, child: const Text('Queue')),
         ],
       ),
     );
@@ -1207,11 +1634,47 @@ class _BarberHomeState extends State<BarberHome> {
     final actions = [
       _HomeAction(Icons.qr_code_scanner, 'Check in', _openReceiptScanner),
       _HomeAction(Icons.groups_outlined, 'Live Queue', _openQueue),
-      _HomeAction(Icons.design_services_outlined, 'Services', _openServices),
+      _HomeAction(
+        Icons.person_add_alt_1_outlined,
+        'Walk-ins',
+        () => Navigator.push(
+          context,
+          slideUpRoute(const BarberWalkInQueueScreen()),
+        ),
+      ),
+      _HomeAction(
+        Icons.design_services_outlined,
+        'Services',
+        _openServices,
+        needsAttention: !_hasServiceMenu,
+      ),
       _HomeAction(
         Icons.chair_outlined,
         'Seats',
-        () => Navigator.push(context, slideUpRoute(const BarberSeatsScreen())),
+        _openSeats,
+        needsAttention: !_hasActiveSeat,
+      ),
+      _HomeAction(
+        Icons.groups_outlined,
+        'Staff',
+        () => Navigator.push(
+          context,
+          slideUpRoute(const BarberStaffManagementScreen()),
+        ),
+      ),
+      _HomeAction(
+        Icons.schedule_outlined,
+        'Availability',
+        _openAvailability,
+        needsAttention: !_hasAvailabilityHours,
+      ),
+      _HomeAction(
+        Icons.local_offer_outlined,
+        'Promotions',
+        () => Navigator.push(
+          context,
+          slideUpRoute(const BarberPromotionsScreen()),
+        ),
       ),
       _HomeAction(Icons.person_outline, 'Profile', _openProfile),
       _HomeAction(
@@ -1240,7 +1703,27 @@ class _BarberHomeState extends State<BarberHome> {
             decoration: _cardDecoration(),
             child: Row(
               children: [
-                _actionIcon(action.icon, size: 36),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    _actionIcon(action.icon, size: 36),
+                    if (action.needsAttention)
+                      const Positioned(
+                        top: -1,
+                        right: -1,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Color(0xFFEF4444),
+                            shape: BoxShape.circle,
+                            border: Border.fromBorderSide(
+                              BorderSide(color: Color(0xFF101E32), width: 2),
+                            ),
+                          ),
+                          child: SizedBox(width: 11, height: 11),
+                        ),
+                      ),
+                  ],
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -1248,7 +1731,7 @@ class _BarberHomeState extends State<BarberHome> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: _ink,
+                      color: Colors.white,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -1267,58 +1750,6 @@ class _BarberHomeState extends State<BarberHome> {
       slideUpRoute(BarberInsightsScreen(customersFirst: customers)),
     );
   }
-
-  Widget _buildInsightsEntry() => Container(
-    padding: const EdgeInsets.all(22),
-    decoration: BoxDecoration(
-      color: const Color(0xFFF1E8D8),
-      borderRadius: BorderRadius.circular(24),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'BEYOND TODAY',
-          style: TextStyle(
-            fontSize: 10,
-            letterSpacing: 1.8,
-            fontWeight: FontWeight.w800,
-            color: KeshColors.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 10),
-        const Text(
-          'Build a shop they come back to.',
-          style: TextStyle(
-            fontSize: 24,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -.7,
-          ),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Understand repeat visits, busy hours, cancellations and your customer relationships.',
-        ),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 12,
-          runSpacing: 10,
-          children: [
-            FilledButton.icon(
-              onPressed: _openInsights,
-              icon: const Icon(Icons.insights),
-              label: const Text('Explore insights'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => _openInsights(customers: true),
-              icon: const Icon(Icons.people_outline),
-              label: const Text('Customer book'),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
 
   Widget _buildAppointmentList() {
     if (!_hasLoadedAppointments || _isLoadingAppointments) {
@@ -1386,7 +1817,7 @@ class _BarberHomeState extends State<BarberHome> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: _ink,
+                        color: Colors.white,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
@@ -1395,7 +1826,10 @@ class _BarberHomeState extends State<BarberHome> {
                       '${_timeLabel(doc['slotStart'] ?? doc['time'])} - ${_text(doc['service'], fallback: 'Service')}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: _muted, fontSize: 12),
+                      style: const TextStyle(
+                        color: Color(0xFF8B9BB0),
+                        fontSize: 12,
+                      ),
                     ),
                   ],
                 ),
@@ -1461,7 +1895,7 @@ class _BarberHomeState extends State<BarberHome> {
     return Text(
       title,
       style: const TextStyle(
-        color: _ink,
+        color: Colors.white,
         fontSize: 18,
         fontWeight: FontWeight.w900,
       ),
@@ -1470,12 +1904,12 @@ class _BarberHomeState extends State<BarberHome> {
 
   BoxDecoration _cardDecoration() {
     return BoxDecoration(
-      color: Colors.white,
+      color: const Color(0xFF0C192E),
       borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: const Color(0xFFE1E3E4)),
+      border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
       boxShadow: [
         BoxShadow(
-          color: Colors.black.withValues(alpha: 0.03),
+          color: Colors.black.withValues(alpha: 0.25),
           blurRadius: 10,
           offset: const Offset(0, 4),
         ),
@@ -1488,10 +1922,11 @@ class _BarberHomeState extends State<BarberHome> {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: const Color(0xFFF3F4F5),
+        color: const Color(0xFF132238),
         borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
       ),
-      child: Icon(icon, color: _ink, size: size * 0.5),
+      child: Icon(icon, color: const Color(0xFFE5A93C), size: size * 0.5),
     );
   }
 
@@ -1500,15 +1935,16 @@ class _BarberHomeState extends State<BarberHome> {
     final cancelled = status == 'cancelled';
     final color =
         cancelled
-            ? const Color(0xFFE23A3A)
+            ? const Color(0xFFEF4444)
             : done
-            ? const Color(0xFF009B63)
-            : _ink;
+            ? const Color(0xFF10B981)
+            : const Color(0xFFE5A93C);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: color.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Text(
         _titleCase(status),
@@ -1547,11 +1983,16 @@ class _BarberHomeState extends State<BarberHome> {
     }
   }
 
-  void _openProfile() {
+  void _openProfile({bool promptForShopVerification = false}) {
     if (_shopId.isEmpty) return;
     Navigator.push(
       context,
-      slideUpRoute(BarberProfileScreen(barberId: _shopId)),
+      slideUpRoute(
+        BarberProfileScreen(
+          barberId: _shopId,
+          promptForShopVerification: promptForShopVerification,
+        ),
+      ),
     );
   }
 
@@ -1582,12 +2023,26 @@ class _BarberHomeState extends State<BarberHome> {
     if (mounted) await _refreshSubscription();
   }
 
-  void _openServices() {
+  Future<void> _openServices() async {
     if (_shopId.isEmpty) return;
-    Navigator.push(
+    await Navigator.push(
       context,
       slideUpRoute(GroomingMenuScreen(barberId: _shopId)),
     );
+    if (mounted) await _loadDashboard();
+  }
+
+  Future<void> _openSeats() async {
+    await Navigator.push(context, slideUpRoute(const BarberSeatsScreen()));
+    if (mounted) await _loadDashboard();
+  }
+
+  Future<void> _openAvailability() async {
+    await Navigator.push(
+      context,
+      slideUpRoute(const BarberAvailabilityScreen()),
+    );
+    if (mounted) await _loadDashboard();
   }
 
   Map<String, dynamic> _unwrapData(dynamic row) {
@@ -1646,6 +2101,24 @@ class _HomeAction {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool needsAttention;
 
-  const _HomeAction(this.icon, this.label, this.onTap);
+  const _HomeAction(
+    this.icon,
+    this.label,
+    this.onTap, {
+    this.needsAttention = false,
+  });
+}
+
+class _ShopSetupState {
+  const _ShopSetupState({
+    required this.hasServiceMenu,
+    required this.hasActiveSeat,
+    required this.hasAvailabilityHours,
+  });
+
+  final bool hasServiceMenu;
+  final bool hasActiveSeat;
+  final bool hasAvailabilityHours;
 }

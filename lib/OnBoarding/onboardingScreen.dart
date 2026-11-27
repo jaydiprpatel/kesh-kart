@@ -143,7 +143,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Text(
             title,
             style: TextStyle(
-              fontFamily: 'Poppins',
+              fontFamily: 'Popins',
               fontSize: 24,
               fontWeight: FontWeight.bold,
               color: Colors.white,

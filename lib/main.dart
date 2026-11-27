@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:kesh_kart/access/public_legal_routes.dart';
+import 'package:kesh_kart/access/web_portal.dart';
 import 'package:kesh_kart/access/web_startup_gate.dart';
 import 'package:kesh_kart/app_navigation.dart';
 import 'package:kesh_kart/firebase_options.dart';
@@ -41,7 +42,10 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       navigatorKey: appNavigatorKey,
-      title: 'KeshKart Barber',
+      title:
+          kIsWeb && !KeshKartWebPortal.isBarber
+              ? 'KeshKart'
+              : 'KeshKart Barber',
       debugShowCheckedModeBanner: false,
       theme: KeshTheme.lightTheme,
       builder:

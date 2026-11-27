@@ -158,11 +158,27 @@ class NotificationService {
     await enablePushAlerts();
   }
 
+  /// A web notification prompt is useful only when this release includes the
+  /// public Firebase Web Push certificate. The key is safe to ship, but an
+  /// absent key cannot produce a usable browser token.
+  static bool get canRequestPushAlerts =>
+      !kIsWeb || _webVapidKey.trim().isNotEmpty;
+
+  static Future<bool> hasPushPermission() async {
+    try {
+      final settings = await _messaging.getNotificationSettings();
+      return settings.authorizationStatus == AuthorizationStatus.authorized ||
+          settings.authorizationStatus == AuthorizationStatus.provisional;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Requests notification permission only after a customer explicitly opts in.
   ///
   /// Web FCM tokens require the public VAPID key supplied during the web build.
   static Future<PushAlertSetupResult> enablePushAlerts() async {
-    if (kIsWeb && _webVapidKey.trim().isEmpty) {
+    if (!canRequestPushAlerts) {
       debugPrint('[KeshKartNotification] web VAPID key is not configured');
       return PushAlertSetupResult.vapidKeyMissing;
     }
@@ -186,11 +202,9 @@ class NotificationService {
           kIsWeb
               ? await _messaging.getToken(vapidKey: _webVapidKey)
               : await _messaging.getToken();
-      final tokenPreview =
-          token == null
-              ? 'null'
-              : '${token.substring(0, token.length > 12 ? 12 : token.length)}...';
-      debugPrint('[KeshKartNotification] token=$tokenPreview');
+      debugPrint(
+        '[KeshKartNotification] token ${token == null || token.isEmpty ? 'unavailable' : 'received'}',
+      );
       if (token == null || token.isEmpty) {
         return PushAlertSetupResult.tokenUnavailable;
       }

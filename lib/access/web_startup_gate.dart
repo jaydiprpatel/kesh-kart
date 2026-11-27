@@ -32,6 +32,11 @@ class _WebStartupGateState extends State<WebStartupGate> {
     final preferences = await SharedPreferences.getInstance();
     if (preferences.getBool('isLoggedIn') != true) return;
 
+    if (!await BedrockClient.instance.restoreSession()) {
+      await BedrockClient.instance.logout();
+      return;
+    }
+
     final role = preferences.getString('role');
     if (role == 'barber' || role == 'customer') {
       unawaited(
