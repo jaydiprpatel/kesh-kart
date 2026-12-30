@@ -36,7 +36,7 @@ packages:
   bedrock_client_sdk:
     dependency: "direct main"
     description:
-      path: "../sdk/dart"
+      path: "packages/bedrock_client_sdk"
       relative: true
     source: path
     version: "1.0.0"

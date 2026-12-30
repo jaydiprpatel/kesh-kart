@@ -1,0 +1,220 @@
+//
+// AUTO-GENERATED FILE, DO NOT MODIFY!
+//
+// @dart=2.18
+
+// ignore_for_file: unused_element, unused_import
+// ignore_for_file: always_put_required_named_parameters_first
+// ignore_for_file: constant_identifier_names
+// ignore_for_file: lines_longer_than_80_chars
+
+library openapi.api;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:collection/collection.dart';
+import 'package:http/http.dart';
+import 'package:intl/intl.dart';
+import 'package:meta/meta.dart';
+
+part 'api_client.dart';
+part 'api_helper.dart';
+part 'api_exception.dart';
+part 'auth/authentication.dart';
+part 'auth/api_key_auth.dart';
+part 'auth/oauth.dart';
+part 'auth/http_basic_auth.dart';
+part 'auth/http_bearer_auth.dart';
+
+part 'api/api_api.dart';
+part 'api/health_api.dart';
+part 'api/metrics_api.dart';
+part 'api/v1_api.dart';
+
+part 'model/ab_experiment.dart';
+part 'model/ab_experiment_request.dart';
+part 'model/ab_variant.dart';
+part 'model/ab_variant_request.dart';
+part 'model/api_key.dart';
+part 'model/api_key_environment_enum.dart';
+part 'model/api_key_request.dart';
+part 'model/api_key_status_enum.dart';
+part 'model/api_usage_log.dart';
+part 'model/announcement.dart';
+part 'model/announcement_type_enum.dart';
+part 'model/audit_log.dart';
+part 'model/automation_action.dart';
+part 'model/automation_action_request.dart';
+part 'model/automation_workflow.dart';
+part 'model/automation_workflow_request.dart';
+part 'model/bug_report.dart';
+part 'model/bug_report_request.dart';
+part 'model/custom_domain.dart';
+part 'model/custom_domain_request.dart';
+part 'model/custom_domain_status_enum.dart';
+part 'model/custom_role.dart';
+part 'model/custom_role_request.dart';
+part 'model/customization_category.dart';
+part 'model/customization_category_request.dart';
+part 'model/customization_option.dart';
+part 'model/customization_option_request.dart';
+part 'model/delivery_status_enum.dart';
+part 'model/department.dart';
+part 'model/department_request.dart';
+part 'model/ecosystem_article.dart';
+part 'model/ecosystem_article_category_enum.dart';
+part 'model/email_attachment.dart';
+part 'model/email_attachment_request.dart';
+part 'model/error_correction_enum.dart';
+part 'model/feedback.dart';
+part 'model/feedback_request.dart';
+part 'model/gateway_request_log.dart';
+part 'model/gateway_request_log_request.dart';
+part 'model/image_format_enum.dart';
+part 'model/incident.dart';
+part 'model/incident_status_enum.dart';
+part 'model/installed_app.dart';
+part 'model/installed_app_request.dart';
+part 'model/integration_app.dart';
+part 'model/integration_app_oauth_url.dart';
+part 'model/integration_app_request.dart';
+part 'model/invitation_status_enum.dart';
+part 'model/leenks_workspace.dart';
+part 'model/leenks_workspace_request.dart';
+part 'model/marketing_integration.dart';
+part 'model/marketing_integration_request.dart';
+part 'model/notification.dart';
+part 'model/notification_request.dart';
+part 'model/notification_type_enum.dart';
+part 'model/organization.dart';
+part 'model/organization_request.dart';
+part 'model/outfit_category.dart';
+part 'model/outfit_category_request.dart';
+part 'model/paginated_ab_experiment_list.dart';
+part 'model/paginated_api_usage_log_list.dart';
+part 'model/paginated_announcement_list.dart';
+part 'model/paginated_audit_log_list.dart';
+part 'model/paginated_automation_workflow_list.dart';
+part 'model/paginated_bug_report_list.dart';
+part 'model/paginated_custom_domain_list.dart';
+part 'model/paginated_custom_role_list.dart';
+part 'model/paginated_customization_category_list.dart';
+part 'model/paginated_customization_option_list.dart';
+part 'model/paginated_department_list.dart';
+part 'model/paginated_ecosystem_article_list.dart';
+part 'model/paginated_feedback_list.dart';
+part 'model/paginated_gateway_request_log_list.dart';
+part 'model/paginated_incident_list.dart';
+part 'model/paginated_installed_app_list.dart';
+part 'model/paginated_integration_app_list.dart';
+part 'model/paginated_leenks_workspace_list.dart';
+part 'model/paginated_marketing_integration_list.dart';
+part 'model/paginated_notification_list.dart';
+part 'model/paginated_organization_list.dart';
+part 'model/paginated_outfit_category_list.dart';
+part 'model/paginated_project_list.dart';
+part 'model/paginated_qr_code_list.dart';
+part 'model/paginated_secret_item_list.dart';
+part 'model/paginated_smart_link_list.dart';
+part 'model/paginated_smart_redirect_rule_list.dart';
+part 'model/paginated_support_category_list.dart';
+part 'model/paginated_support_ticket_list.dart';
+part 'model/paginated_user_device_session_list.dart';
+part 'model/paginated_webhook_log_list.dart';
+part 'model/paginated_workspace_branding_list.dart';
+part 'model/paginated_workspace_invitation_list.dart';
+part 'model/paginated_workspace_member_list.dart';
+part 'model/patched_ab_experiment_request.dart';
+part 'model/patched_api_key_request.dart';
+part 'model/patched_automation_workflow_request.dart';
+part 'model/patched_bug_report_request.dart';
+part 'model/patched_custom_domain_request.dart';
+part 'model/patched_custom_role_request.dart';
+part 'model/patched_customization_category_request.dart';
+part 'model/patched_customization_option_request.dart';
+part 'model/patched_department_request.dart';
+part 'model/patched_feedback_request.dart';
+part 'model/patched_installed_app_request.dart';
+part 'model/patched_leenks_workspace_request.dart';
+part 'model/patched_marketing_integration_request.dart';
+part 'model/patched_notification_request.dart';
+part 'model/patched_organization_request.dart';
+part 'model/patched_outfit_category_request.dart';
+part 'model/patched_project_request.dart';
+part 'model/patched_qr_code_request.dart';
+part 'model/patched_secret_item_request.dart';
+part 'model/patched_smart_link_request.dart';
+part 'model/patched_smart_redirect_rule_request.dart';
+part 'model/patched_smart_redirect_rule_request_destination_url.dart';
+part 'model/patched_support_category_request.dart';
+part 'model/patched_support_ticket_request.dart';
+part 'model/patched_support_ticket_request_customer_email.dart';
+part 'model/patched_user_device_session_request.dart';
+part 'model/patched_webhook_endpoint_request.dart';
+part 'model/patched_workspace_branding_request.dart';
+part 'model/patched_workspace_invitation_request.dart';
+part 'model/patched_workspace_member_request.dart';
+part 'model/priority_enum.dart';
+part 'model/project.dart';
+part 'model/project_environment_enum.dart';
+part 'model/project_request.dart';
+part 'model/qr_code.dart';
+part 'model/qr_code_request.dart';
+part 'model/register.dart';
+part 'model/register_request.dart';
+part 'model/role_enum.dart';
+part 'model/safety_status_enum.dart';
+part 'model/secret_item.dart';
+part 'model/secret_item_request.dart';
+part 'model/sender_type_enum.dart';
+part 'model/severity_enum.dart';
+part 'model/smart_link.dart';
+part 'model/smart_link_request.dart';
+part 'model/smart_link_status_enum.dart';
+part 'model/smart_redirect_rule.dart';
+part 'model/smart_redirect_rule_request.dart';
+part 'model/source_enum.dart';
+part 'model/ssl_status_enum.dart';
+part 'model/status3ae_enum.dart';
+part 'model/support_category.dart';
+part 'model/support_category_request.dart';
+part 'model/support_message.dart';
+part 'model/support_message_request.dart';
+part 'model/support_ticket.dart';
+part 'model/support_ticket_category_enum.dart';
+part 'model/support_ticket_request.dart';
+part 'model/support_ticket_status_enum.dart';
+part 'model/token_obtain_pair.dart';
+part 'model/token_obtain_pair_request.dart';
+part 'model/token_refresh.dart';
+part 'model/token_refresh_request.dart';
+part 'model/user_device_session.dart';
+part 'model/user_device_session_request.dart';
+part 'model/verification_method_enum.dart';
+part 'model/webhook_endpoint.dart';
+part 'model/webhook_endpoint_request.dart';
+part 'model/webhook_endpoint_status_enum.dart';
+part 'model/webhook_log.dart';
+part 'model/workspace_branding.dart';
+part 'model/workspace_branding_request.dart';
+part 'model/workspace_invitation.dart';
+part 'model/workspace_invitation_request.dart';
+part 'model/workspace_member.dart';
+part 'model/workspace_member_request.dart';
+
+
+/// An [ApiClient] instance that uses the default values obtained from
+/// the OpenAPI specification file.
+var defaultApiClient = ApiClient();
+
+const _delimiters = {'csv': ',', 'ssv': ' ', 'tsv': '\t', 'pipes': '|'};
+const _dateEpochMarker = 'epoch';
+const _deepEquality = DeepCollectionEquality();
+final _dateFormatter = DateFormat('yyyy-MM-dd');
+final _regList = RegExp(r'^List<(.*)>$');
+final _regSet = RegExp(r'^Set<(.*)>$');
+final _regMap = RegExp(r'^Map<String,(.*)>$');
+
+bool _isEpochMarker(String? pattern) => pattern == _dateEpochMarker || pattern == '/$_dateEpochMarker/';
