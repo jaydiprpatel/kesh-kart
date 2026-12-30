@@ -78,7 +78,7 @@ class _GroomingMenuScreenState extends State<GroomingMenuScreen> {
     );
   }
 
-  void _editService(int? index) {
+  Future<void> _editService(int? index) async {
     final isNew = index == null;
 
     final predefinedServices =
@@ -124,7 +124,7 @@ class _GroomingMenuScreenState extends State<GroomingMenuScreen> {
           ),
         }.toList();
 
-    showModalBottomSheet(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF0C192E),
@@ -377,6 +377,9 @@ class _GroomingMenuScreenState extends State<GroomingMenuScreen> {
             ),
           ),
     );
+    nameController.dispose();
+    priceController.dispose();
+    durationController.dispose();
   }
 
   InputDecoration _dialogInputDecoration(String hint) {

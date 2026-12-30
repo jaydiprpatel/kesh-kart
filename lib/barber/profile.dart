@@ -259,7 +259,7 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
       await BedrockClient().updateDocument('users', widget.barberId, {
         'shopPhotos': _persistentShopPhotoPaths(),
       });
-
+      if (!mounted) return;
       setState(() {});
     }
   }
@@ -386,6 +386,77 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
         value.startsWith('shop_verifications/${widget.barberId}/');
   }
 
+  Future<void> _editAddress() async {
+    final controller = TextEditingController(text: address ?? '');
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Edit Shop Address',
+          style: TextStyle(
+            color: Color(0xFF091426),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLines: 3,
+          minLines: 2,
+          maxLength: 200,
+          decoration: InputDecoration(
+            hintText: 'Enter full shop address',
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF091426),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () {
+              final value = controller.text.trim();
+              if (value.isNotEmpty) {
+                Navigator.pop(dialogContext, value);
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || updated == null || updated == address) return;
+
+    final result = await BedrockClient().updateDocument(
+      'users',
+      widget.barberId,
+      {'shopAddress': updated},
+    );
+    if (!mounted) return;
+    if (result == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not update shop address. Please try again.'),
+        ),
+      );
+      return;
+    }
+    setState(() => address = updated);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Shop address updated.')),
+    );
+  }
+
   double? _toDouble(dynamic value) {
     if (value is num) return value.toDouble();
     if (value is String) return double.tryParse(value);
@@ -422,8 +493,12 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
                 ? const Center(
                   child: CircularProgressIndicator(color: Color(0xFF091426)),
                 )
-                : SingleChildScrollView(
-                  padding: const EdgeInsets.all(16.0),
+                : RefreshIndicator(
+                  color: const Color(0xFF091426),
+                  onRefresh: _loadProfile,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16.0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
@@ -480,7 +555,7 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
                                     if (loadingProgress == null) {
                                       WidgetsBinding.instance
                                           .addPostFrameCallback((_) {
-                                            if (imageLoading) {
+                                            if (mounted && imageLoading) {
                                               setState(
                                                 () => imageLoading = false,
                                               );
@@ -546,12 +621,13 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
                             ),
                           ),
                           IconButton(
+                            tooltip: 'Edit shop address',
                             icon: const Icon(
                               Icons.edit,
                               size: 20,
                               color: Color(0xFF091426),
                             ),
-                            onPressed: () {},
+                            onPressed: _editAddress,
                           ),
                         ],
                       ),
@@ -719,6 +795,7 @@ class _BarberProfileScreenState extends State<BarberProfileScreen> {
                     ],
                   ),
                 ),
+              ),
       ),
     );
   }

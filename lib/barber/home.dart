@@ -229,7 +229,9 @@ class _BarberHomeState extends State<BarberHome> {
       if (_shopId.isNotEmpty) {
         _realtime.subscribeDocument(_shopId);
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[BarberHome] Realtime connection error: $e');
+    }
   }
 
   void _handleRealtimeEvent(Map<String, dynamic> event) {
@@ -1087,7 +1089,7 @@ class _BarberHomeState extends State<BarberHome> {
                           icon: Icons.calendar_today_rounded,
                           value: bookingsCount,
                           label: 'Bookings',
-                          onTap: () {},
+                          onTap: _openQueue,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -1105,7 +1107,7 @@ class _BarberHomeState extends State<BarberHome> {
                           icon: Icons.check_rounded,
                           value: completedCount,
                           label: 'Completed',
-                          onTap: () {},
+                          onTap: () => _openInsights(),
                         ),
                       ),
                     ],

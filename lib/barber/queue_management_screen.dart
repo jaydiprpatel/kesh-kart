@@ -68,7 +68,9 @@ class _QueueManagementScreenState extends State<QueueManagementScreen> {
           });
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[QueueManagement] Failed to load shop profile: $e');
+    }
 
     try {
       final seatsRes = await BedrockClient.instance.keshKartSeats();
@@ -82,7 +84,9 @@ class _QueueManagementScreenState extends State<QueueManagementScreen> {
           });
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[QueueManagement] Failed to load seats: $e');
+    }
   }
 
   Future<void> _startRealtime() async {
@@ -750,7 +754,18 @@ class _QueueManagementScreenState extends State<QueueManagementScreen> {
                         color: Color(0xFFE5A93C),
                         size: 20,
                       ),
-                      onPressed: () {},
+                      onPressed: () {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              _isRealtimeConnected
+                                  ? 'Live queue updates are active. No new alerts.'
+                                  : 'Reconnecting live queue updates...',
+                            ),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
                     ),
                   ),
                   Positioned(

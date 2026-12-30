@@ -313,7 +313,7 @@ class _BarberAvailabilityScreenState extends State<BarberAvailabilityScreen> {
       firstDate: DateTime.now(),
       lastDate: DateTime.now().add(const Duration(days: 365)),
     );
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
     final value = DateFormat('yyyy-MM-dd').format(picked);
     setState(() {
       if (!_closedDates.contains(value)) {
